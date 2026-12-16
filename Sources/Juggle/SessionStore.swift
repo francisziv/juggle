@@ -78,8 +78,16 @@ struct Session: Identifiable, Equatable, Codable {
         return .code
     }
 
-    /// Where it runs, as the list names it: "CLI" for a terminal, the editor's name for its Claude panel.
-    var groupName: String { kind == .code && isEditor ? sourceLabel : kind.label }
+    /// Started by the T3 Code app, which runs Claude Code inside its own window.
+    var isT3: Bool { entrypoint.lowercased().hasPrefix("t3") || appBundle == Session.t3Bundle }
+    static let t3Bundle = "com.t3tools.t3code"
+
+    /// Where it runs, as the list names it: "CLI" for a terminal, else the name of the app it runs in.
+    var groupName: String {
+        guard kind == .code else { return kind.label }
+        if isT3 { return "T3 Code" }
+        return isEditor ? sourceLabel : kind.label
+    }
 
     /// Section the session is listed under, e.g. "Web · you@example.com".
     var groupLabel: String { account.isEmpty ? groupName : "\(groupName) · \(account)" }
@@ -282,6 +290,9 @@ final class SessionStore: ObservableObject {
             return
         }
         guard let id = p.sessionId, !id.isEmpty else { return }
+        // Version 0.2 of the browser extension named rows after the tab, not the chat, with the tab's
+        // title. Until the extension is reloaded it keeps sending them: they are not listed.
+        if id.hasPrefix("chrome-") { return }
         // Scripted runs (claude -p, the SDKs) aren't sessions someone sits in.
         if event != "ExternalStatus", (headers["x-entrypoint"] ?? "").lowercased().hasPrefix("sdk") { return }
 
@@ -659,7 +670,9 @@ final class SessionStore: ObservableObject {
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         let now = Date()
         dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
-        var list = saved.sessions.filter { now.timeIntervalSince($0.lastUpdate) < Self.window }
+        var list = saved.sessions.filter {
+            now.timeIntervalSince($0.lastUpdate) < Self.window && !$0.id.hasPrefix("chrome-")
+        }
         // We can't know what kept running while Juggle was closed; a running session says so with its next step.
         for i in list.indices where list[i].status == .thinking {
             wereThinking.insert(list[i].id)
@@ -724,6 +737,11 @@ final class SessionStore: ObservableObject {
                     self?.run("/usr/bin/open", [url])
                 }
             }
+            return
+        }
+        if s.isT3, NSWorkspace.shared.urlForApplication(withBundleIdentifier: Session.t3Bundle) != nil {
+            // It lives in the T3 Code app: go there (it has no link we know that opens one session).
+            run("/usr/bin/open", ["-b", Session.t3Bundle])
             return
         }
         // A terminal session. If it's still open, bring its terminal forward.

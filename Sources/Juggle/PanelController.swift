@@ -8,6 +8,11 @@ final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
 
+    /// Stay exactly where we are put. macOS would otherwise push a window back onto the screen when part
+    /// of it is off it, and the list's window has invisible room around the list (for its shadow) that
+    /// may be: the list would then slide over the button.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     /// Juggle has no menu bar, so nothing else turns ⌘A, ⌘C, ⌘V, ⌘X and ⌘Z into editing commands
     /// for the search box.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -415,7 +420,8 @@ final class PanelController: ObservableObject {
         // The round button: at its saved place, always fully on screen.
         let cx = min(max(visible.minX + visible.width * xFraction, visible.minX + inset + d / 2), visible.maxX - inset - d / 2)
         let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + d / 2), visible.maxY - inset - d / 2)
-        circleRect = NSRect(x: cx - d / 2, y: cy - d / 2, width: d, height: d)
+        // On whole points: windows are placed on whole points anyway, and the list is measured from here.
+        circleRect = NSRect(x: (cx - d / 2).rounded(), y: (cy - d / 2).rounded(), width: d, height: d)
         if panel.frame != circleRect { panel.setFrame(circleRect, display: true) }
 
         guard expanded else { return }
@@ -427,8 +433,8 @@ final class PanelController: ObservableObject {
             * (Metrics.cardTop + Metrics.card)
         let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
         let wanted = min(fixed + rows, Metrics.maxListHeight)
-        let spaceAbove = visible.maxY - inset - circleRect.maxY - Metrics.gap
-        let spaceBelow = circleRect.minY - Metrics.gap - (visible.minY + inset)
+        let spaceAbove = (visible.maxY - inset - circleRect.maxY - Metrics.gap).rounded(.down)
+        let spaceBelow = (circleRect.minY - Metrics.gap - (visible.minY + inset)).rounded(.down)
         let above = spaceAbove >= wanted || spaceAbove >= spaceBelow
         if above != listAbove { listAbove = above }
         let right = cx > visible.midX

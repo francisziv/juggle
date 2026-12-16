@@ -13,7 +13,7 @@ Unofficial community project, not affiliated with Anthropic.
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
 
-Sessions are listed as soon as Juggle starts: you don't have to send a message first. Each account gets its own group (for example "CLI · you@work.com", "Desktop app · you@work.com", "Web · you@home.com"); this covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app.
+Sessions are listed as soon as Juggle starts: you don't have to send a message first. Each account gets its own group (for example "CLI · you@work.com", "T3 Code · you@work.com", "Desktop app · you@work.com", "Web · you@home.com"); this covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app.
 
 ## Install
 
