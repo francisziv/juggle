@@ -12,14 +12,16 @@ final class FloatingPanel: NSPanel {
 /// Hosting view that reports mouse enter/exit even though the panel is never active.
 final class HoverHostingView<Content: View>: NSHostingView<Content> {
     var onHover: ((Bool) -> Void)?
+    /// Margin of the window that doesn't count as "over it" (the room left around the list for its shadow).
+    var hoverInset: CGFloat = 0
     private var area: NSTrackingArea?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let area { removeTrackingArea(area) }
         let a = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            rect: bounds.insetBy(dx: hoverInset, dy: hoverInset),
+            options: [.mouseEnteredAndExited, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -51,8 +53,16 @@ final class ToastModel: ObservableObject {
 /// The button, the list and the pop-up are three separate windows. The button's window never changes
 /// size, so the button can't move when the list opens or closes.
 final class PanelController: ObservableObject {
-    /// The list is showing.
-    @Published private(set) var expanded = false
+    /// The list is open (or opening). Closing sets this to false at once, while the list still fades out.
+    private(set) var expanded = false
+    /// The list's views exist. They are built just before it opens and kept a little after it closes,
+    /// so neither the opening nor the closing animation has to wait for them.
+    @Published private(set) var listMounted = false
+    /// The list is in its shown state; changing this is what animates it in and out.
+    @Published private(set) var listShown = false
+    /// Where the list sits relative to the button: the list grows out of that side.
+    @Published private(set) var listAbove = true
+    @Published private(set) var alignRight = true
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
     @Published private(set) var dragging = false
@@ -64,6 +74,9 @@ final class PanelController: ObservableObject {
     private let store: SessionStore
     private var collapseWork: DispatchWorkItem?
     private var toastWork: DispatchWorkItem?
+    private var unmountWork: DispatchWorkItem?
+    /// Counts openings and closings, so a step scheduled for an earlier one doesn't act on a later one.
+    private var generation = 0
     private var overButton = false
     private var overList = false
     /// Where the round button is on screen.
@@ -109,7 +122,8 @@ final class PanelController: ObservableObject {
         toastPanel = makePanel(width: Metrics.toastWidth, height: Metrics.toast)
         listPanel.allowsKey = true
         listPanel.becomesKeyOnlyIfNeeded = true
-        listPanel.alphaValue = 0
+        // The list draws its own shadow, so the shadow moves and fades with it.
+        listPanel.hasShadow = false
         toastPanel.ignoresMouseEvents = true
         toastPanel.alphaValue = 0
 
@@ -123,6 +137,7 @@ final class PanelController: ObservableObject {
 
         let listHost = HoverHostingView(rootView: ListWindowView(store: store, controller: self))
         listHost.sizingOptions = [] // the window decides its size; the content follows
+        listHost.hoverInset = Metrics.shadowRoom
         listHost.onHover = { [weak self] inside in
             self?.overList = inside
             self?.hoverChanged()
@@ -197,33 +212,46 @@ final class PanelController: ObservableObject {
         collapseWork?.cancel()
         collapseWork = nil
         guard value != expanded else { return }
+        generation += 1
+        let current = generation
+        unmountWork?.cancel()
+        unmountWork = nil
         if value {
             guard panel.isVisible else { return }
             hideToast()
             expanded = true
-            layout() // size and place the list before it shows
-            listPanel.alphaValue = 0
-            listPanel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                listPanel.animator().alphaValue = 1
+            // 1. Build the list (still invisible) and put its window in place, under the button's.
+            listMounted = true
+            layout()
+            listPanel.order(.below, relativeTo: panel.windowNumber)
+            // 2. On the next turn, with the list built, let it spring in. Starting the animation only now
+            //    keeps the building out of it, and a list that was closing turns around from where it is.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == current else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) { self.listShown = true }
             }
         } else {
+            expanded = false
             overList = false
             let finish = { [weak self] in
-                guard let self, !self.expanded else { return }
+                guard let self, self.generation == current else { return }
                 // Closing the list's window also hands the keyboard back, if the search box had it.
                 self.listPanel.orderOut(nil)
                 if !self.store.query.isEmpty { self.store.query = "" }
+                // Keep the views a while: opening again soon is then instant.
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.generation == current else { return }
+                    self.listMounted = false
+                }
+                self.unmountWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
             }
-            expanded = false
             if animated {
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.12
-                    listPanel.animator().alphaValue = 0
-                }, completionHandler: finish)
+                // The list fades and settles back toward the button; only then is its window taken away.
+                withAnimation(.easeIn(duration: 0.17)) { listShown = false }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: finish)
             } else {
-                listPanel.alphaValue = 0
+                listShown = false
                 finish()
             }
         }
@@ -296,22 +324,23 @@ final class PanelController: ObservableObject {
         let spaceAbove = visible.maxY - inset - circleRect.maxY - Metrics.gap
         let spaceBelow = circleRect.minY - Metrics.gap - (visible.minY + inset)
         let above = spaceAbove >= wanted || spaceAbove >= spaceBelow
+        if above != listAbove { listAbove = above }
+        let right = cx > visible.midX
+        if right != alignRight { alignRight = right }
         let height = max(min(wanted, above ? spaceAbove : spaceBelow), fixed + Metrics.row)
         let scroll = height - fixed
         if scroll != scrollHeight { scrollHeight = scroll }
 
-        let x = cx > visible.midX ? circleRect.maxX - Metrics.listWidth : circleRect.minX
+        let x = right ? circleRect.maxX - Metrics.listWidth : circleRect.minX
         let listRect = NSRect(
             x: min(max(x, visible.minX + inset), visible.maxX - inset - Metrics.listWidth),
             y: above ? circleRect.maxY + Metrics.gap : circleRect.minY - Metrics.gap - height,
             width: Metrics.listWidth,
             height: height
         )
-        if listPanel.frame != listRect {
-            listPanel.setFrame(listRect, display: true)
-            // The window's shadow follows its visible shape; recompute it once the content has settled.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.listPanel.invalidateShadow() }
-        }
+        // The window is larger than the list by the room its shadow needs.
+        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
+        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
     }
 
     // MARK: - The brief pop-up
@@ -365,6 +394,8 @@ enum Metrics {
     /// Closest the widget gets to the screen's edge.
     static let edge: CGFloat = 10
     static let listWidth: CGFloat = 360
+    /// Room around the list, inside its window, for the list's shadow and its opening movement.
+    static let shadowRoom: CGFloat = 30
     static let maxListHeight: CGFloat = 640
     static let padding: CGFloat = 12
     static let header: CGFloat = 52

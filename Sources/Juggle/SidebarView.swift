@@ -26,15 +26,27 @@ extension Color {
     }
 }
 
-/// The list's own window: the list while it's open, nothing (and nothing animating) while it's closed.
+/// The list's own window. The list grows out of the button's side when it opens and settles back
+/// toward it when it closes; with "Reduce motion" on, it only fades.
 struct ListWindowView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let shown = controller.listShown
+        // The point the list grows from: the edge next to the button, on the button's side.
+        let anchor = UnitPoint(x: controller.alignRight ? 0.92 : 0.08, y: controller.listAbove ? 1 : 0)
+        let travel: CGFloat = controller.listAbove ? 12 : -12
         ZStack {
-            if controller.expanded { SessionList(store: store, controller: controller) }
+            if controller.listMounted {
+                SessionList(store: store, controller: controller)
+                    .scaleEffect(shown || reduceMotion ? 1 : 0.95, anchor: anchor)
+                    .offset(y: shown || reduceMotion ? 0 : travel)
+                    .opacity(shown ? 1 : 0)
+            }
         }
+        .padding(Metrics.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
@@ -175,6 +187,12 @@ struct SessionList: View {
         .background(Theme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.ring.opacity(0.7), lineWidth: 1))
+        // The shadow comes from this plain shape, not from the list's content, so it is cheap to animate.
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Theme.panel)
+                .shadow(color: .black.opacity(0.38), radius: 16, x: 0, y: 8)
+        )
         .contextMenu { WidgetMenu(store: store, controller: controller) }
     }
 
@@ -240,7 +258,7 @@ struct SearchBox: View {
 
 /// The Juggle mark: balls on the figure-eight path of a juggler's cascade.
 /// While sessions are working, one ball per working session travels along it.
-/// When nothing is working, it is the plain logo: three balls at rest.
+/// When nothing is working, there are no balls: only the path.
 ///
 /// It is on screen all day, so the balls are kept calm: soft colours, slow movement, no hard edges.
 struct JuggleMark: View {
@@ -284,10 +302,10 @@ struct JuggleMark: View {
                 )
 
                 // Up to 8 balls are drawn; past that they would be too small to count anyway.
-                let count = active ? min(working, Self.balls.count) : 3
+                let count = min(working, Self.balls.count)
                 // Balls get smaller as they get more numerous, so they don't crowd the path.
                 let unit = w * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
-                let time = active ? timeline.date.timeIntervalSinceReferenceDate * 0.85 : 0.72
+                let time = timeline.date.timeIntervalSinceReferenceDate * 0.85
 
                 func draw(_ index: Int, at u: Double, scale: CGFloat, opacity: Double) {
                     let ball = Self.balls[index]
@@ -308,12 +326,10 @@ struct JuggleMark: View {
                     let spread = Double(i) / Double(count) * 2 * .pi
                     // Slower around the loops, quicker through the middle: the pace of a throw and a catch.
                     func position(_ t: Double) -> Double { t + spread + 0.22 * sin(2 * (t + spread)) }
-                    if active {
-                        // A short fading tail, so the movement reads as a glide and not as steps.
-                        for step in stride(from: 4, through: 1, by: -1) {
-                            draw(i, at: position(time - Double(step) * 0.07),
-                                 scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
-                        }
+                    // A short fading tail, so the movement reads as a glide and not as steps.
+                    for step in stride(from: 4, through: 1, by: -1) {
+                        draw(i, at: position(time - Double(step) * 0.07),
+                             scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
                     }
                     draw(i, at: position(time), scale: 1, opacity: 1)
                 }

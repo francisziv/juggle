@@ -43,7 +43,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 - Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 72 hours after their last activity.
 - When a session finishes, hits an error or needs you while the list is closed, its line pops up next to the button for a few seconds.
 - The number on the button counts sessions that changed and that you haven't gone to yet. Those rows carry an orange dot until you click them or send them a new message.
-- The button's icon juggles one ball per session that is working, and its ring turns violet while one needs you.
+- The button's icon juggles one ball per session that is working (none when nothing is), and its ring turns violet while one needs you.
 - Press **Control+Option+J** anywhere to hide the widget, and again to bring it back. Opening Juggle again from Spotlight also brings it back.
 - Right-click for options (clear finished, hide, desktop watching, quit).
 
