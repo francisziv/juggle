@@ -242,7 +242,7 @@ struct SearchBox: View {
 /// While sessions are working, one ball per working session travels along it.
 /// When nothing is working, it is the plain logo: three balls at rest.
 ///
-/// It is on screen all day, so it is kept calm: a faint path, soft colours, slow movement.
+/// It is on screen all day, so the balls are kept calm: soft colours, slow movement, no hard edges.
 struct JuggleMark: View {
     /// How many sessions are working right now.
     var working: Int
@@ -278,9 +278,9 @@ struct JuggleMark: View {
                 track.closeSubpath()
                 context.stroke(
                     track,
-                    with: .linearGradient(Gradient(colors: [Theme.violet.opacity(0.55), Theme.claude.opacity(0.45)]),
+                    with: .linearGradient(Gradient(colors: [Theme.violet, Theme.claude]),
                                           startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)),
-                    style: StrokeStyle(lineWidth: max(w * 0.035, 1), lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: max(w * 0.05, 1.3), lineCap: .round, lineJoin: .round)
                 )
 
                 // Up to 8 balls are drawn; past that they would be too small to count anyway.
