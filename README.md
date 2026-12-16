@@ -13,7 +13,7 @@ Unofficial community project, not affiliated with Anthropic.
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
 
-Sessions are listed as soon as Juggle starts: you don't have to send a message first. Each account gets its own group (for example "Claude Code · you@work.com", "Web · you@home.com"); this covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app.
+Sessions are listed as soon as Juggle starts: you don't have to send a message first. Each account gets its own group (for example "CLI · you@work.com", "Desktop app · you@work.com", "Web · you@home.com"); this covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app.
 
 ## Install
 
@@ -39,7 +39,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 - The widget is a round button. Drag it anywhere, on any screen; it stays where you drop it.
 - Hover it to open the list above it (below, when there's no room above). Type in the search box to filter; Esc clears it.
-- Click a session to jump to it. A terminal session that was closed is continued in Terminal (`claude --resume`).
+- Click a session to jump to it. A terminal session that was closed is continued (`claude --resume`, under the account it belongs to) in a new tab of the terminal you use: iTerm or Terminal. A Code session of the desktop app opens in the app.
 - Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 72 hours after their last activity.
 - When a session finishes, hits an error or needs you while the list is closed, its line pops up next to the button for a few seconds.
 - The number on the button counts sessions that changed and that you haven't gone to yet. Those rows carry an orange dot until you click them or send them a new message.

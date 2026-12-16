@@ -11,6 +11,7 @@ struct ScannedSession {
     var account: String = ""
     var sourceOverride: String = ""
     var url: String = ""
+    var desktopKey: String = ""
     var configDir: String = ""
     var dataDir: String = ""
     /// Claude Code says this session is working right now.
@@ -212,6 +213,11 @@ final class HistoryScanner {
                             if raw.session.cwd.isEmpty, !isCowork { raw.session.cwd = record["cwd"] as? String ?? "" }
                             raw.session.lastActivity = max(raw.session.lastActivity, last)
                             raw.session.sourceOverride = "Claude app"
+                            // A Code session of the app has a link that opens exactly it (Cowork has none we know).
+                            if !isCowork, localID.range(of: "^local_[A-Za-z0-9-]{1,64}$", options: .regularExpression) != nil {
+                                raw.session.url = SessionStore.desktopSessionLink + localID
+                                raw.session.desktopKey = "desktop-code-\(localID)"
+                            }
                             raw.session.dataDir = dataDir
                             raw.accountID = accountID
                             raw.orgID = orgID

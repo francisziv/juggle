@@ -338,6 +338,11 @@ final class DesktopWatcher {
             let id = path[range.upperBound...].prefix(while: isID)
             return id.isEmpty ? nil : (String(id), "claude://claude.ai/chat/\(id)")
         }
+        // A Code session that runs on this Mac: the app has a link that opens exactly it.
+        if path.hasPrefix("/epitaxy") || path.hasPrefix("/code"),
+           let part = path.split(separator: "/").first(where: { $0.hasPrefix("local_") }), part.allSatisfy(isID) {
+            return ("code-\(part)", SessionStore.desktopSessionLink + part)
+        }
         // Code sessions (local or cloud) live at /epitaxy/session_<id> in the desktop app, /code/... on the web.
         if let part = path.split(separator: "/").first(where: { $0.hasPrefix("session_") }), part.allSatisfy(isID) {
             return ("code-\(part)", "claude://claude.ai\(path)")

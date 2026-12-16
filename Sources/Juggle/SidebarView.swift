@@ -58,15 +58,28 @@ struct WidgetButton: View {
     @ObservedObject var controller: PanelController
     @State private var pulse = false
 
+    private static let markSize: CGFloat = 46
+
     var body: some View {
         let needsYou = store.waitingCount > 0
         ZStack {
+            // The disc: a touch lighter at the top, so it reads as a lit surface and not a flat hole.
             Circle().fill(Theme.panel)
-            Circle().strokeBorder(needsYou ? Theme.violet : Theme.ring, lineWidth: needsYou ? 2 : 1)
-                .opacity(needsYou && pulse ? 0.35 : 1)
+            Circle().fill(LinearGradient(colors: [.white.opacity(0.07), .clear], startPoint: .top, endPoint: .center))
+            // The ring carries the mark's two colours the other way round (orange on the left, where the
+            // path is violet), so the two answer each other. It is quiet at rest and turns solid violet,
+            // pulsing, while a session needs you.
+            Circle()
+                .strokeBorder(
+                    LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: JuggleMark.lineWidth(for: Self.markSize) // as thick as the path it surrounds
+                )
+                .opacity(needsYou ? 0 : 0.42)
+            Circle().strokeBorder(Theme.violet, lineWidth: JuggleMark.lineWidth(for: Self.markSize))
+                .opacity(needsYou ? (pulse ? 0.35 : 1) : 0)
                 .animation(needsYou ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: pulse)
             JuggleMark(working: store.thinkingCount)
-                .frame(width: 46, height: 46)
+                .frame(width: Self.markSize, height: Self.markSize)
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
         .overlay(alignment: .topTrailing) {
@@ -126,7 +139,7 @@ struct SessionList: View {
                 .padding(.horizontal, 12)
                 .frame(height: Metrics.search, alignment: .top)
 
-            ScrollView(.vertical, showsIndicators: false) {
+            FadingScroll(height: controller.scrollHeight) {
                 VStack(alignment: .leading, spacing: 0) {
                     if groups.isEmpty {
                         // The list keeps its height while you search, so an empty result shows in place.
@@ -166,7 +179,6 @@ struct SessionList: View {
                 }
                 .padding(.horizontal, 8)
             }
-            .frame(height: controller.scrollHeight)
 
             if let waiting = store.firstWaiting {
                 WaitingCard(session: waiting, count: store.waitingCount) {
@@ -226,6 +238,57 @@ struct SessionList: View {
     }
 }
 
+/// A scrolling area whose content fades out at an edge while there is more to scroll that way,
+/// and ends cleanly at an edge it has reached.
+struct FadingScroll<Content: View>: View {
+    let height: CGFloat
+    @ViewBuilder var content: () -> Content
+    @State private var edges = ScrollEdges()
+
+    private static var fade: CGFloat { 22 }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            content()
+                .background(GeometryReader { geo in
+                    let frame = geo.frame(in: .named("fading-scroll"))
+                    Color.clear.preference(key: ScrollEdgesKey.self, value: ScrollEdges(
+                        above: Self.amount(-frame.minY), below: Self.amount(frame.maxY - height)
+                    ))
+                })
+        }
+        .coordinateSpace(name: "fading-scroll")
+        .onPreferenceChange(ScrollEdgesKey.self) { edges = $0 }
+        .frame(height: height)
+        .mask(
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(1 - edges.above), .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(1 - edges.below)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fade)
+            }
+        )
+    }
+
+    /// How strong the fade is, 0…1: it grows over the first points scrolled away from an edge.
+    /// Rounded, so the view is redrawn only while that changes, not on every scrolled point.
+    private static func amount(_ hidden: CGFloat) -> Double {
+        let raw = min(max(Double(hidden / fade), 0), 1)
+        return (raw * 20).rounded() / 20
+    }
+}
+
+struct ScrollEdges: Equatable {
+    var above: Double = 0
+    var below: Double = 0
+}
+
+struct ScrollEdgesKey: PreferenceKey {
+    static var defaultValue = ScrollEdges()
+    static func reduce(value: inout ScrollEdges, nextValue: () -> ScrollEdges) { value = nextValue() }
+}
+
 /// Filters the list as you type. Esc clears it.
 struct SearchBox: View {
     @Binding var query: String
@@ -265,16 +328,20 @@ struct JuggleMark: View {
     /// How many sessions are working right now.
     var working: Int
 
+    /// Thickness of the path when the mark is drawn this wide.
+    static func lineWidth(for width: CGFloat) -> CGFloat { max(width * 0.05, 1.3) }
+
     /// Each ball has its own colour and size, so they read as different things in the air.
-    private static let balls: [(light: UInt32, base: UInt32, size: CGFloat)] = [
-        (0xFFFFFF, 0xDCD3FF, 1.00), // pearl
-        (0xFFD2BF, 0xE8916F, 0.80), // peach
-        (0xCFC3FF, 0x8E75F5, 0.90), // violet
-        (0xBFEFE2, 0x6FC7AE, 0.70), // mint
-        (0xFFC9DE, 0xE07FA6, 0.84), // rose
-        (0xC6DBFF, 0x7C9FF2, 0.74), // sky
-        (0xFFE9B8, 0xE3B45C, 0.66), // amber
-        (0xE4E0F2, 0xA59FB8, 0.78), // silver
+    /// It also has its own pace, so the balls keep changing places and never settle into one fixed figure.
+    private static let balls: [(light: UInt32, base: UInt32, size: CGFloat, pace: Double)] = [
+        (0xFFFFFF, 0xDCD3FF, 1.00, 1.00), // pearl
+        (0xFFD2BF, 0xE8916F, 0.80, 0.87), // peach
+        (0xCFC3FF, 0x8E75F5, 0.90, 1.13), // violet
+        (0xBFEFE2, 0x6FC7AE, 0.70, 0.93), // mint
+        (0xFFC9DE, 0xE07FA6, 0.84, 1.07), // rose
+        (0xC6DBFF, 0x7C9FF2, 0.74, 0.81), // sky
+        (0xFFE9B8, 0xE3B45C, 0.66, 1.19), // amber
+        (0xE4E0F2, 0xA59FB8, 0.78, 0.97), // silver
     ]
 
     var body: some View {
@@ -298,7 +365,7 @@ struct JuggleMark: View {
                     track,
                     with: .linearGradient(Gradient(colors: [Theme.violet, Theme.claude]),
                                           startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)),
-                    style: StrokeStyle(lineWidth: max(w * 0.05, 1.3), lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: Self.lineWidth(for: w), lineCap: .round, lineJoin: .round)
                 )
 
                 // Up to 8 balls are drawn; past that they would be too small to count anyway.
@@ -323,9 +390,15 @@ struct JuggleMark: View {
                 }
 
                 for i in 0..<count {
-                    let spread = Double(i) / Double(count) * 2 * .pi
-                    // Slower around the loops, quicker through the middle: the pace of a throw and a catch.
-                    func position(_ t: Double) -> Double { t + spread + 0.22 * sin(2 * (t + spread)) }
+                    // Starting places are uneven on purpose (the golden angle): evenly spaced balls
+                    // mirror each other and all reach the middle at the same moment.
+                    let start = Double(i) * 2.39996
+                    let pace = Self.balls[i].pace
+                    // Like a thrown ball: it hangs at the top of each loop and falls fast through the bottom.
+                    func position(_ t: Double) -> Double {
+                        let v = t * pace + start
+                        return v - 0.3 * cos(2 * v)
+                    }
                     // A short fading tail, so the movement reads as a glide and not as steps.
                     for step in stride(from: 4, through: 1, by: -1) {
                         draw(i, at: position(time - Double(step) * 0.07),
@@ -374,8 +447,8 @@ struct SessionRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: action) {
-                HStack(spacing: 12) {
-                    StatusDot(status: session.status)
+                HStack(spacing: 11) {
+                    StatusDot(status: session.status, size: Metrics.rowDot)
                         .id(session.status) // restart the animation when the status changes
                     SessionText(session: session)
                     Spacer(minLength: 0)
@@ -466,14 +539,16 @@ struct SessionText: View {
 /// One symbol per status: Claude's spinner = thinking, "?" = needs you, check = done.
 struct StatusDot: View {
     let status: SessionStatus
+    var size: CGFloat = 36
     @State private var animate = false
 
     var body: some View {
+        let scale = size / 36
         ZStack {
             switch status {
             case .thinking:
                 Circle().fill(Theme.raised)
-                ClaudeSpark().frame(width: 20, height: 20)
+                ClaudeSpark().frame(width: 20 * scale, height: 20 * scale)
             case .waiting:
                 Circle()
                     .fill(Theme.violet.opacity(0.45))
@@ -482,7 +557,7 @@ struct StatusDot: View {
                     .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: animate)
                 Circle().fill(Theme.violet)
                 Text("?")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 16 * scale, weight: .bold))
                     .foregroundColor(.white)
             case .done:
                 // Quiet on purpose: most of a 72-hour list is finished sessions.

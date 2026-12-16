@@ -28,7 +28,7 @@ enum SessionKind: Int {
 
     var label: String {
         switch self {
-        case .code: return "Claude Code"
+        case .code: return "CLI"
         case .desktop: return "Desktop app"
         case .web: return "Web"
         }
@@ -78,8 +78,11 @@ struct Session: Identifiable, Equatable, Codable {
         return .code
     }
 
+    /// Where it runs, as the list names it: "CLI" for a terminal, the editor's name for its Claude panel.
+    var groupName: String { kind == .code && isEditor ? sourceLabel : kind.label }
+
     /// Section the session is listed under, e.g. "Web · you@example.com".
-    var groupLabel: String { account.isEmpty ? kind.label : "\(kind.label) · \(account)" }
+    var groupLabel: String { account.isEmpty ? groupName : "\(groupName) · \(account)" }
 
     /// Where the session runs, from the app that launched the hook.
     var sourceLabel: String {
@@ -163,6 +166,10 @@ struct SessionGroup: Identifiable {
 final class SessionStore: ObservableObject {
     /// Sessions stay listed for this long after their last activity.
     static let window: TimeInterval = 72 * 3600
+    /// The desktop app's link that opens one of its own Code sessions: …?session=local_<id>.
+    static let desktopSessionLink = "claude://code/continue?session="
+    /// Terminal apps that run a script handed to them, so a closed session can be continued there.
+    static let scriptTerminals: Set<String> = ["com.googlecode.iterm2", "com.apple.Terminal"]
 
     @Published private(set) var sessions: [Session] = [] {
         didSet {
@@ -403,6 +410,7 @@ final class SessionStore: ObservableObject {
         s.hooked = true
         if s.cwd.isEmpty, let cwd = p.cwd { s.cwd = cwd }
         if s.appBundle.isEmpty, let b = headers["x-app-bundle"], !b.isEmpty { s.appBundle = b }
+        remember(terminal: headers["x-app-bundle"])
         if s.termProgram.isEmpty, let t = headers["x-term-program"], !t.isEmpty { s.termProgram = t }
         if let e = headers["x-entrypoint"], !e.isEmpty { s.entrypoint = e }
         if let path = p.transcriptPath, let range = path.range(of: "/projects/", options: .backwards) {
@@ -446,6 +454,7 @@ final class SessionStore: ObservableObject {
         list.sorted { a, b in
             if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
             if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
+            if a.groupName != b.groupName { return a.groupName < b.groupName }
             if a.status.rank != b.status.rank { return a.status.rank < b.status.rank }
             if a.since != b.since { return a.since > b.since }
             return a.id < b.id
@@ -483,7 +492,8 @@ final class SessionStore: ObservableObject {
                 if !f.account.isEmpty { s.account = f.account }
                 if s.cwd.isEmpty { s.cwd = f.cwd }
                 if s.entrypoint.isEmpty { s.entrypoint = f.entrypoint }
-                if s.url.isEmpty { s.url = f.url }
+                if s.url.isEmpty || f.url.hasPrefix(Self.desktopSessionLink) { s.url = f.url }
+                if s.desktopKey.isEmpty { s.desktopKey = f.desktopKey }
                 if !f.sourceOverride.isEmpty { s.sourceOverride = f.sourceOverride }
                 if !f.configDir.isEmpty { s.configDir = f.configDir }
                 if !f.dataDir.isEmpty { s.dataDir = f.dataDir }
@@ -502,6 +512,7 @@ final class SessionStore: ObservableObject {
                 s.titleSource = f.titleSource
                 s.entrypoint = f.entrypoint
                 s.url = f.url
+                s.desktopKey = f.desktopKey
                 s.sourceOverride = f.sourceOverride
                 s.account = f.account
                 s.configDir = f.configDir
@@ -563,7 +574,7 @@ final class SessionStore: ObservableObject {
                 var list = sessions
                 var s = list[i]
                 s.desktopKey = id
-                s.url = url
+                if !s.url.hasPrefix(Self.desktopSessionLink) { s.url = url }
                 // Hooks know the status better; without them (Cowork), the window is all we have.
                 let before = s.status
                 if !s.hooked, s.status != status {
@@ -689,7 +700,7 @@ final class SessionStore: ObservableObject {
             // account); if that window moved on and there's a single copy, its link reopens it.
             let key = s.desktopKey.isEmpty ? s.id : s.desktopKey
             if desktopWatcher?.focus(sessionID: key) == true { return }
-            run("/usr/bin/open", [s.url])
+            openDesktopLink(s.url, dataDir: s.dataDir)
             return
         }
         if s.kind == .web {
@@ -717,7 +728,10 @@ final class SessionStore: ObservableObject {
         }
         // A terminal session. If it's still open, bring its terminal forward.
         if let pid = livePID(of: s) {
-            if let app = owningApp(of: pid) { app.activate(options: [.activateAllWindows]) }
+            if let app = owningApp(of: pid) {
+                remember(terminal: app.bundleIdentifier)
+                app.activate(options: [.activateAllWindows])
+            }
             return
         }
         if !s.appBundle.isEmpty, s.status != .done,
@@ -751,22 +765,79 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Opens a claude:// link in the copy of the desktop app that uses this data folder.
+    private func openDesktopLink(_ link: String, dataDir: String) {
+        let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
+        let target = copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir }
+        if !dataDir.isEmpty, target == nil, !(copies.isEmpty && dataDir == DesktopWatcher.defaultDataDir) {
+            // The session's copy of the app isn't running (and a link would go to another copy): start it.
+            openDesktopApp(dataDir: dataDir)
+            return
+        }
+        if copies.count > 1, let target {
+            // macOS hands a link to any one of the running copies, so give it to the right one directly.
+            let event = NSAppleEventDescriptor(
+                eventClass: AEEventClass(kInternetEventClass), eventID: AEEventID(kAEGetURL),
+                targetDescriptor: NSAppleEventDescriptor(processIdentifier: target.processIdentifier),
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+            )
+            event.setParam(NSAppleEventDescriptor(string: link), forKeyword: keyDirectObject)
+            if (try? event.sendEvent(options: [.noReply], timeout: 2)) != nil {
+                target.activate(options: [.activateAllWindows])
+                return
+            }
+        }
+        run("/usr/bin/open", [link])
+    }
+
     /// Claude Code keeps one small file per running session (<config folder>/sessions/<pid>.json).
-    private func livePID(of s: Session) -> pid_t? {
-        let dirs = s.configDir.isEmpty ? HistoryScanner.configDirs() : [s.configDir]
+    private func liveSessions(in dirs: [String]) -> [(id: String, pid: pid_t)] {
+        var found: [(id: String, pid: pid_t)] = []
         for dir in dirs {
             let folder = URL(fileURLWithPath: dir).appendingPathComponent("sessions")
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             for file in files where file.pathExtension == "json" {
                 guard let data = try? Data(contentsOf: file),
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      json["sessionId"] as? String == s.id,
+                      let id = json["sessionId"] as? String,
                       let pid = (json["pid"] as? NSNumber)?.int32Value,
                       kill(pid, 0) == 0 else { continue }
-                return pid
+                found.append((id, pid))
             }
         }
-        return nil
+        return found
+    }
+
+    private func livePID(of s: Session) -> pid_t? {
+        let dirs = s.configDir.isEmpty ? HistoryScanner.configDirs() : [s.configDir]
+        return liveSessions(in: dirs).first { $0.id == s.id }?.pid
+    }
+
+    private func remember(terminal bundle: String?) {
+        guard let bundle, Self.scriptTerminals.contains(bundle) else { return }
+        if UserDefaults.standard.string(forKey: "lastTerminal") != bundle {
+            UserDefaults.standard.set(bundle, forKey: "lastTerminal")
+        }
+    }
+
+    /// The terminal the user works in: where this session ran, else where a Claude Code session runs
+    /// right now, else the one used last. Nil when unknown (macOS then picks, which means Terminal).
+    private func terminalBundle(for s: Session) -> String? {
+        if Self.scriptTerminals.contains(s.appBundle) { return s.appBundle }
+        for live in liveSessions(in: HistoryScanner.configDirs()) {
+            if let bundle = owningApp(of: live.pid)?.bundleIdentifier, Self.scriptTerminals.contains(bundle) {
+                remember(terminal: bundle)
+                return bundle
+            }
+        }
+        return UserDefaults.standard.string(forKey: "lastTerminal")
+    }
+
+    /// The Claude Code program itself. A shell alias or function named `claude` can be something else.
+    private static func claudeBinary() -> String? {
+        let home = NSHomeDirectory()
+        return ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// The app whose window the process runs in: the first regular app among its parents.
@@ -787,7 +858,8 @@ final class SessionStore: ObservableObject {
         return nil
     }
 
-    /// A terminal session that was closed: open Terminal and continue it there.
+    /// A terminal session that was closed: continue it in a new window or tab of the user's terminal,
+    /// under the account (config folder) it belongs to.
     private func resumeInTerminal(_ s: Session) {
         // Only ids that look like Claude Code's are put on a command line.
         guard s.kind == .code, !s.id.isEmpty,
@@ -795,17 +867,24 @@ final class SessionStore: ObservableObject {
         func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         var lines = ["#!/bin/zsh"]
         if !s.cwd.isEmpty { lines.append("cd \(quoted(s.cwd)) 2>/dev/null") }
+        // The account is chosen by the config folder; the default folder means the variable is not set.
         let defaultDir = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
-        if !s.configDir.isEmpty, s.configDir != defaultDir {
-            lines.append("export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))")
-        }
-        // Through the user's own shell, so `claude` is found the way it is in their terminal.
-        lines.append("exec /bin/zsh -lic \(quoted("claude --resume \(s.id)"))")
+        let account = !s.configDir.isEmpty && s.configDir != defaultDir
+            ? "export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))" : "unset CLAUDE_CONFIG_DIR"
+        // The program by its path where we can find it; else `command claude`, which skips aliases and
+        // functions. Run through the user's own shell, so it has the same PATH and settings as in their terminal.
+        let program = Self.claudeBinary().map(quoted) ?? "command claude"
+        lines.append("exec /bin/zsh -lic \(quoted("\(account); exec \(program) --resume \(s.id)"))")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("juggle-resume-\(s.id).command")
         do {
             try lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-            run("/usr/bin/open", [file.path])
+            if let terminal = terminalBundle(for: s),
+               NSWorkspace.shared.urlForApplication(withBundleIdentifier: terminal) != nil {
+                run("/usr/bin/open", ["-b", terminal, file.path])
+            } else {
+                run("/usr/bin/open", [file.path])
+            }
         } catch {
             NSLog("Juggle: could not prepare the resume command: \(error)")
         }

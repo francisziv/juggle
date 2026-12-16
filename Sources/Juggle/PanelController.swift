@@ -7,6 +7,31 @@ final class FloatingPanel: NSPanel {
     var allowsKey = false
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
+
+    /// Juggle has no menu bar, so nothing else turns ⌘A, ⌘C, ⌘V, ⌘X and ⌘Z into editing commands
+    /// for the search box.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard event.type == .keyDown else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard flags == .command || flags == [.command, .shift] else { return false }
+        // By key position too, so it also works on a keyboard layout without Latin letters.
+        let byCode: [UInt16: String] = [0: "a", 6: "z", 7: "x", 8: "c", 9: "v"]
+        let typed = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let key = ["a", "c", "v", "x", "z"].contains(typed) ? typed : (byCode[event.keyCode] ?? "")
+        let action: Selector?
+        switch (key, flags.contains(.shift)) {
+        case ("a", false): action = #selector(NSText.selectAll(_:))
+        case ("c", false): action = #selector(NSText.copy(_:))
+        case ("v", false): action = #selector(NSText.paste(_:))
+        case ("x", false): action = #selector(NSText.cut(_:))
+        case ("z", false): action = Selector(("undo:"))
+        case ("z", true): action = Selector(("redo:"))
+        default: action = nil
+        }
+        guard let action else { return false }
+        return NSApp.sendAction(action, to: nil, from: self)
+    }
 }
 
 /// Hosting view that reports mouse enter/exit even though the panel is never active.
@@ -397,14 +422,16 @@ enum Metrics {
     /// Room around the list, inside its window, for the list's shadow and its opening movement.
     static let shadowRoom: CGFloat = 30
     static let maxListHeight: CGFloat = 640
-    static let padding: CGFloat = 12
-    static let header: CGFloat = 52
-    static let search: CGFloat = 40
-    static let groupLabel: CGFloat = 28
-    static let row: CGFloat = 54
-    static let rowSpacing: CGFloat = 4
-    static let cardTop: CGFloat = 10
-    static let card: CGFloat = 56
+    static let padding: CGFloat = 10
+    static let header: CGFloat = 48
+    static let search: CGFloat = 38
+    static let groupLabel: CGFloat = 26
+    static let row: CGFloat = 48
+    static let rowSpacing: CGFloat = 2
+    /// The status symbol at the start of a row.
+    static let rowDot: CGFloat = 32
+    static let cardTop: CGFloat = 8
+    static let card: CGFloat = 54
     static let toast: CGFloat = 58
     static let toastWidth: CGFloat = 320
 
