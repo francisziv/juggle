@@ -83,17 +83,17 @@ final class PanelController: ObservableObject {
     /// The list's views exist. They are built just before it opens and kept a little after it closes,
     /// so neither the opening nor the closing animation has to wait for them.
     @Published private(set) var listMounted = false
-    /// The list is in its shown state; changing this is what animates it in and out.
-    @Published private(set) var listShown = false
     /// Where the list sits relative to the button: the list grows out of that side.
-    @Published private(set) var listAbove = true
-    @Published private(set) var alignRight = true
+    private var listAbove = true
+    private var alignRight = true
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
     @Published private(set) var dragging = false
 
     private let panel: FloatingPanel
     private let listPanel: FloatingPanel
+    /// The view that holds the list. Opening and closing animate its layer, not its content.
+    private var listView = NSView()
     private let toastPanel: FloatingPanel
     private let toast = ToastModel()
     private let store: SessionStore
@@ -167,7 +167,15 @@ final class PanelController: ObservableObject {
             self?.overList = inside
             self?.hoverChanged()
         }
-        listPanel.contentView = listHost
+        let stage = NSView(frame: NSRect(x: 0, y: 0, width: Metrics.listWidth, height: 300))
+        stage.wantsLayer = true
+        listHost.frame = stage.bounds
+        listHost.autoresizingMask = [.width, .height]
+        listHost.wantsLayer = true
+        listHost.alphaValue = 0
+        stage.addSubview(listHost)
+        listPanel.contentView = stage
+        listView = listHost
 
         let toastHost = NSHostingView(rootView: ToastView(model: toast))
         toastHost.sizingOptions = []
@@ -253,7 +261,7 @@ final class PanelController: ObservableObject {
             //    keeps the building out of it, and a list that was closing turns around from where it is.
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == current else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) { self.listShown = true }
+                self.animateList(open: true)
             }
         } else {
             expanded = false
@@ -273,13 +281,86 @@ final class PanelController: ObservableObject {
             }
             if animated {
                 // The list fades and settles back toward the button; only then is its window taken away.
-                withAnimation(.easeIn(duration: 0.17)) { listShown = false }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: finish)
+                animateList(open: false, completion: finish)
             } else {
-                listShown = false
+                listView.layer?.removeAllAnimations()
+                listView.alphaValue = 0
                 finish()
             }
         }
+    }
+
+    /// Where the list is while hidden: a little smaller and a little nearer to the button, shrunk toward
+    /// the button's side. With "Reduce motion" on it does not move at all, it only fades.
+    private func restingTransform(of layer: CALayer) -> CATransform3D {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return CATransform3DIdentity }
+        let frame = layer.frame, room = Metrics.shadowRoom
+        let scale: CGFloat = 0.96, slide: CGFloat = 8
+        // Layers count y upward unless a parent is flipped.
+        let yUp = !(layer.superlayer?.contentsAreFlipped() ?? false)
+        let buttonIsLow = listAbove == yUp
+        let pivot = CGPoint(
+            x: alignRight ? frame.maxX - room - Metrics.circle / 2 : frame.minX + room + Metrics.circle / 2,
+            y: buttonIsLow ? frame.minY + room : frame.maxY - room
+        )
+        var t = CATransform3DMakeScale(scale, scale, 1)
+        t.m41 = (pivot.x - layer.position.x) * (1 - scale)
+        t.m42 = (pivot.y - layer.position.y) * (1 - scale) + (buttonIsLow ? -slide : slide)
+        return t
+    }
+
+    /// Opening and closing are Core Animation on the list's layer: the system moves and fades the
+    /// finished picture of the list, so it stays smooth even while the app itself is busy, and
+    /// the list's content is not laid out or drawn again for any frame of it.
+    private func animateList(open: Bool, completion: (() -> Void)? = nil) {
+        guard let layer = listView.layer else {
+            listView.alphaValue = open ? 1 : 0
+            completion?()
+            return
+        }
+        listPanel.contentView?.layoutSubtreeIfNeeded()
+        let resting = restingTransform(of: layer)
+        // Start from what is on screen right now, so a change of mind mid-way turns around smoothly.
+        let moving = layer.animation(forKey: "list.move") != nil || layer.animation(forKey: "list.fade") != nil
+        let shown = layer.presentation()
+        let fromOpacity = moving ? (shown?.opacity ?? layer.opacity) : (open ? 0 : layer.opacity)
+        let fromTransform = moving ? (shown?.transform ?? resting) : (open ? resting : CATransform3DIdentity)
+        layer.removeAnimation(forKey: "list.move")
+        layer.removeAnimation(forKey: "list.fade")
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(completion)
+        listView.alphaValue = open ? 1 : 0
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = fromOpacity
+        fade.toValue = open ? 1 : 0
+        let move: CABasicAnimation
+        if open {
+            // A quick spring with almost no overshoot: it arrives, it doesn't bounce.
+            let spring = CASpringAnimation(keyPath: "transform")
+            spring.mass = 1
+            spring.stiffness = 520
+            spring.damping = 40
+            spring.duration = min(spring.settlingDuration, 0.6)
+            move = spring
+            fade.duration = 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        } else {
+            move = CABasicAnimation(keyPath: "transform")
+            move.duration = 0.14
+            move.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            fade.duration = 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            // Stay in the resting place until the window is taken away.
+            move.fillMode = .forwards
+            move.isRemovedOnCompletion = false
+        }
+        move.fromValue = NSValue(caTransform3D: fromTransform)
+        move.toValue = NSValue(caTransform3D: open ? CATransform3DIdentity : resting)
+        layer.add(move, forKey: "list.move")
+        layer.add(fade, forKey: "list.fade")
+        CATransaction.commit()
     }
 
     // MARK: - Dragging
@@ -344,7 +425,7 @@ final class PanelController: ObservableObject {
         let rows = Metrics.rowsHeight(store.groupSizes)
         let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
             * (Metrics.cardTop + Metrics.card)
-        let fixed = Metrics.padding * 2 + Metrics.header + Metrics.search + cards
+        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
         let wanted = min(fixed + rows, Metrics.maxListHeight)
         let spaceAbove = visible.maxY - inset - circleRect.maxY - Metrics.gap
         let spaceBelow = circleRect.minY - Metrics.gap - (visible.minY + inset)
@@ -422,16 +503,27 @@ enum Metrics {
     /// Room around the list, inside its window, for the list's shadow and its opening movement.
     static let shadowRoom: CGFloat = 30
     static let maxListHeight: CGFloat = 640
-    static let padding: CGFloat = 10
-    static let header: CGFloat = 48
-    static let search: CGFloat = 38
+    // The list's grid. Filled shapes (search box, row highlight, cards) start `gutter` from the list's
+    // edge, and what is inside them starts `inner` further in. So every symbol stands in one column
+    // (from `margin`, `symbol` wide), every text starts on one line after it, and whatever is at the
+    // right ends `margin` from the right edge. The top keeps the same distance as the sides.
+    static let gutter: CGFloat = 8
+    static let inner: CGFloat = 6
+    static let margin: CGFloat = gutter + inner
+    /// The mark in the header, the status symbol of a row, the symbol of a card.
+    static let symbol: CGFloat = 32
+    static let symbolGap: CGFloat = 10
+    /// Header: the margin above it, the mark, and the gap to the search box.
+    static let header: CGFloat = margin + symbol + 10
+    static let searchField: CGFloat = 32
+    /// The search box and the gap under it.
+    static let search: CGFloat = searchField + 6
     static let groupLabel: CGFloat = 26
     static let row: CGFloat = 48
     static let rowSpacing: CGFloat = 2
-    /// The status symbol at the start of a row.
-    static let rowDot: CGFloat = 32
     static let cardTop: CGFloat = 8
-    static let card: CGFloat = 54
+    static let card: CGFloat = 52
+    static let bottom: CGFloat = gutter
     static let toast: CGFloat = 58
     static let toastWidth: CGFloat = 320
 

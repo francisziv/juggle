@@ -71,7 +71,7 @@ fi
 
 echo
 echo "Done. Juggle is the round button near the bottom right of your screen: drag it anywhere."
-echo "Hover it to see your Claude sessions of the last 72 hours."
+echo "Hover it to see your Claude sessions of the last 24 hours."
 if [ "$(defaults read "$BUNDLE_ID" watchDesktop 2>/dev/null)" = "1" ]; then
   echo "Claude desktop app: System Settings opened on Accessibility. Turn on the 'Juggle' switch."
 fi

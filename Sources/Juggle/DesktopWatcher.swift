@@ -187,14 +187,13 @@ final class DesktopWatcher {
 
     // MARK: - Jumping to a session
 
-    /// Brings forward the Claude window that shows this session. Returns false when a link should be used
-    /// instead (only safe with a single copy of the app: a link can't choose which copy or account opens it).
+    /// Brings forward the Claude window that shows this session. Returns false when that window has moved
+    /// on to another session (or was never seen): the session's link then opens it again.
     func focus(sessionID: String) -> Bool {
-        let single = attached.count <= 1
         guard let seen = lastSeen[sessionID],
               let app = NSRunningApplication(processIdentifier: seen.pid) else { return false }
         let stillThere = findWebArea(seen.window).flatMap { sessionKey(from: url($0)) }.map { "desktop-\($0.id)" } == sessionID
-        if !stillThere && single { return false } // the window moved on to another chat: the link reopens this one
+        if !stillThere { return false } // the window moved on to another chat: the link reopens this one
         AXUIElementPerformAction(seen.window, kAXRaiseAction as CFString)
         app.activate(options: [])
         return true

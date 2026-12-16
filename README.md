@@ -1,6 +1,6 @@
 # Juggle
 
-Juggle your Claude sessions without dropping one. A small round widget for macOS that lists every Claude session of the last 72 hours in one place, grouped by where it runs and by account: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
+Juggle your Claude sessions without dropping one. A small round widget for macOS that lists every Claude session of the last 24 hours in one place, grouped by where it runs and by account: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
 
 Unofficial community project, not affiliated with Anthropic.
 
@@ -40,7 +40,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 - The widget is a round button. Drag it anywhere, on any screen; it stays where you drop it.
 - Hover it to open the list above it (below, when there's no room above). Type in the search box to filter; Esc clears it.
 - Click a session to jump to it. A terminal session that was closed is continued (`claude --resume`, under the account it belongs to) in a new tab of the terminal you use: iTerm or Terminal. A Code session of the desktop app opens in the app.
-- Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 72 hours after their last activity.
+- Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 24 hours after their last activity.
 - When a session finishes, hits an error or needs you while the list is closed, its line pops up next to the button for a few seconds.
 - The number on the button counts sessions that changed and that you haven't gone to yet. Those rows carry an orange dot until you click them or send them a new message.
 - The button's icon juggles one ball per session that is working (none when nothing is), and its ring turns violet while one needs you.
@@ -53,7 +53,7 @@ Everything stays on your Mac. The app only listens on `127.0.0.1`, and keeps its
 
 - Titles are the ones Claude gave the sessions; Juggle doesn't write its own. Until a Claude Code session has one, the first line of your first message is shown.
 - For Claude Code, Juggle reads the start and end of each recent transcript (`~/.claude*/projects`) for the title, folder and account, and the account's email from `.claude.json`. For the desktop app it reads the records of its Code and Cowork sessions.
-- The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 72 hours. These addresses aren't a documented API; if one stops working, only open tabs are listed.
+- The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 24 hours. These addresses aren't a documented API; if one stops working, only open tabs are listed.
 - With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status.
 
 ## Update and remove

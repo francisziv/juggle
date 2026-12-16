@@ -1,7 +1,7 @@
 // Runs inside claude.ai tabs. It tells the Juggle app on this Mac two things:
 // 1. The status of the chat open in this tab, from the moment it is open: "thinking" while Claude is
 //    answering, "waiting" when Claude asks for approval or asks a question, "done" otherwise.
-// 2. The account's chats of the last 72 hours (title and time only), so they are listed without opening each.
+// 2. The account's chats of the last 24 hours (title and time only), so they are listed without opening each.
 // Titles are the ones Claude gave the chats. Everything goes to the app on 127.0.0.1 and nowhere else.
 
 // The page's buttons and labels, as claude.ai shows them today. If claude.ai changes, these are the lines to update.
@@ -11,7 +11,7 @@ const APPROVAL_TEXT = /^(allow once|always allow|allow for this chat|allow|appro
 const QUESTION_LABEL = "Asking a question";
 const CHAT_PATH = /^\/chat\/([0-9a-z-]{8,})/i;
 
-const RECENT_MS = 72 * 3600 * 1000;
+const RECENT_MS = 24 * 3600 * 1000;
 const LIST_EVERY_MS = 5 * 60 * 1000;
 const REPEAT_MS = 20 * 1000;
 

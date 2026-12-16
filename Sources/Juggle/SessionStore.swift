@@ -165,7 +165,7 @@ struct SessionGroup: Identifiable {
 
 final class SessionStore: ObservableObject {
     /// Sessions stay listed for this long after their last activity.
-    static let window: TimeInterval = 72 * 3600
+    static let window: TimeInterval = 24 * 3600
     /// The desktop app's link that opens one of its own Code sessions: …?session=local_<id>.
     static let desktopSessionLink = "claude://code/continue?session="
     /// Terminal apps that run a script handed to them, so a closed session can be continued there.
@@ -319,7 +319,7 @@ final class SessionStore: ObservableObject {
             // The turn ended on an error (for example the API refused the request).
             update(id, payload: p, headers: headers, now: now, note: "Stopped on an error") { s in s.status = .done }
         case "SessionEnd":
-            // Closed, but it stays listed until its 72 hours are over.
+            // Closed, but it stays listed until its 24 hours are over.
             update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
@@ -618,7 +618,7 @@ final class SessionStore: ObservableObject {
         if result != sessions { sessions = result }
     }
 
-    /// Every 30 seconds: drop what's older than 72 hours, and settle web chats that stopped reporting.
+    /// Every 30 seconds: drop what's older than 24 hours, and settle web chats that stopped reporting.
     private func tidy() {
         let now = Date()
         var list = sessions.filter { now.timeIntervalSince($0.lastUpdate) < Self.window }

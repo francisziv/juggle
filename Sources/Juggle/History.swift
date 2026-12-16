@@ -26,7 +26,7 @@ struct AccountBook {
     var byDataDir: [String: String] = [:]
 }
 
-/// Lists the sessions of the last 72 hours from what Claude already keeps on this Mac:
+/// Lists the sessions of the last 24 hours from what Claude already keeps on this Mac:
 /// - Claude Code transcripts: <config folder>/projects/<project>/<session id>.jsonl
 /// - the Claude desktop app's records of its Code and Cowork sessions:
 ///   ~/Library/Application Support/Claude*/{claude-code-sessions,local-agent-mode-sessions}/<account>/<org>/local_*.json

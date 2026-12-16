@@ -28,7 +28,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       visible: msg.visible,
     });
   } else if (msg?.type === "list") {
-    // The account's chats of the last 72 hours.
+    // The account's chats of the last 24 hours.
     post({
       hook_event_name: "ExternalList",
       source: "Chrome",

@@ -25,7 +25,7 @@ cd ~/juggle && bash install.sh
 
 This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` (existing settings are kept, a `.bak` backup is made) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
-Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the round button near the bottom right of the screen (they can drag it anywhere), and that hovering it lists their Claude Code sessions of the last 72 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
+Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the round button near the bottom right of the screen (they can drag it anywhere), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want
 
@@ -45,7 +45,7 @@ It opens `chrome://extensions` and copies the extension folder's path. Chrome do
 
 Open claude.ai tabs are picked up without reloading them. The extension is loaded per Chrome profile: if they use claude.ai in several profiles (several accounts), they repeat these steps in each one.
 
-Before they do, say what it reads: the status of the chat open in each claude.ai tab, their account's email, and the titles and times of their chats of the last 72 hours, sent only to the app on this Mac.
+Before they do, say what it reads: the status of the chat open in each claude.ai tab, their account's email, and the titles and times of their chats of the last 24 hours, sent only to the app on this Mac.
 
 The first click on a Chrome session in the list makes macOS ask to let Juggle control Google Chrome; tell them to allow it.
 
@@ -92,7 +92,7 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 - "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu). To quit completely: right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
 - "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
-- "A session I removed came back." A removed row returns when that session is active again. Rows leave by themselves 72 hours after their last activity.
+- "A session I removed came back." A removed row returns when that session is active again. Rows leave by themselves 24 hours after their last activity.
 - "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.
 - "The shortcut does nothing." Another app may use the same keys. The shortcut is set in `Sources/Juggle/main.swift` (`kVK_ANSI_J`, `controlKey | optionKey`); change it there and run `bash install.sh`.
 

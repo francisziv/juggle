@@ -26,25 +26,15 @@ extension Color {
     }
 }
 
-/// The list's own window. The list grows out of the button's side when it opens and settles back
-/// toward it when it closes; with "Reduce motion" on, it only fades.
+/// The list's own window. Its views exist only around the time it is open; the window is larger than
+/// the list by the room the list's shadow needs.
 struct ListWindowView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shown = controller.listShown
-        // The point the list grows from: the edge next to the button, on the button's side.
-        let anchor = UnitPoint(x: controller.alignRight ? 0.92 : 0.08, y: controller.listAbove ? 1 : 0)
-        let travel: CGFloat = controller.listAbove ? 12 : -12
         ZStack {
-            if controller.listMounted {
-                SessionList(store: store, controller: controller)
-                    .scaleEffect(shown || reduceMotion ? 1 : 0.95, anchor: anchor)
-                    .offset(y: shown || reduceMotion ? 0 : travel)
-                    .opacity(shown ? 1 : 0)
-            }
+            if controller.listMounted { SessionList(store: store, controller: controller) }
         }
         .padding(Metrics.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -126,7 +116,7 @@ struct WidgetMenu: View {
     }
 }
 
-/// The open list: every session of the last 72 hours, grouped by where it lives and by account.
+/// The open list: every session of the last 24 hours, grouped by where it lives and by account.
 struct SessionList: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
@@ -136,7 +126,7 @@ struct SessionList: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             SearchBox(query: $store.query)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, Metrics.gutter)
                 .frame(height: Metrics.search, alignment: .top)
 
             FadingScroll(height: controller.scrollHeight) {
@@ -148,7 +138,7 @@ struct SessionList: View {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 18, weight: .medium))
                             }
-                            Text(store.query.isEmpty ? "No sessions in the last 72 hours" : "No results found")
+                            Text(store.query.isEmpty ? "No sessions in the last 24 hours" : "No results found")
                                 .font(.system(size: 12))
                         }
                         .foregroundColor(Theme.secondary)
@@ -160,7 +150,7 @@ struct SessionList: View {
                             .foregroundColor(Theme.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, Metrics.inner)
                             .padding(.bottom, 5)
                             .frame(maxWidth: .infinity, minHeight: Metrics.groupLabel, maxHeight: Metrics.groupLabel,
                                    alignment: .bottomLeading)
@@ -177,24 +167,24 @@ struct SessionList: View {
                         }
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, Metrics.gutter)
             }
 
             if let waiting = store.firstWaiting {
                 WaitingCard(session: waiting, count: store.waitingCount) {
                     store.jump(to: waiting)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, Metrics.gutter)
                 .padding(.top, Metrics.cardTop)
             }
 
             if store.desktopNeedsPermission {
                 PermissionCard { store.requestDesktopPermission() }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, Metrics.gutter)
                     .padding(.top, Metrics.cardTop)
             }
         }
-        .padding(.vertical, Metrics.padding)
+        .padding(.bottom, Metrics.bottom)
         .frame(width: Metrics.listWidth)
         .background(Theme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -209,11 +199,11 @@ struct SessionList: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+        HStack(spacing: Metrics.symbolGap) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Theme.raised)
-                .frame(width: 36, height: 36)
-                .overlay(JuggleMark(working: store.thinkingCount).frame(width: 34, height: 34))
+                .frame(width: Metrics.symbol, height: Metrics.symbol)
+                .overlay(JuggleMark(working: store.thinkingCount).frame(width: 30, height: 30))
             Text("Juggle")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.white)
@@ -226,15 +216,16 @@ struct SessionList: View {
                     .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Theme.claude))
             }
-            Text("\(store.sessions.count) · 72 h")
+            Text("\(store.sessions.count) · 24 h")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(Theme.chipText)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
         }
-        .padding(.horizontal, 13)
-        .frame(height: Metrics.header)
+        .padding(.horizontal, Metrics.margin)
+        .padding(.top, Metrics.margin)
+        .frame(height: Metrics.header, alignment: .top)
     }
 }
 
@@ -245,48 +236,121 @@ struct FadingScroll<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @State private var edges = ScrollEdges()
 
-    private static var fade: CGFloat { 22 }
+    /// How far from an edge the fade reaches.
+    private static var reach: CGFloat { 36 }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             content()
-                .background(GeometryReader { geo in
-                    let frame = geo.frame(in: .named("fading-scroll"))
-                    Color.clear.preference(key: ScrollEdgesKey.self, value: ScrollEdges(
-                        above: Self.amount(-frame.minY), below: Self.amount(frame.maxY - height)
-                    ))
-                })
+                .background(ScrollWatcher(reach: Self.reach) { edges = $0 })
         }
-        .coordinateSpace(name: "fading-scroll")
-        .onPreferenceChange(ScrollEdgesKey.self) { edges = $0 }
         .frame(height: height)
-        .mask(
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(1 - edges.above), .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Self.fade)
-                Color.black
-                LinearGradient(colors: [.black, .black.opacity(1 - edges.below)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Self.fade)
-            }
-        )
+        // The fade is the list's own background colour laid over the edge, which the mouse passes through.
+        .overlay(alignment: .top) { cover(from: .top, to: .bottom).opacity(edges.above) }
+        .overlay(alignment: .bottom) { cover(from: .bottom, to: .top).opacity(edges.below) }
     }
 
-    /// How strong the fade is, 0…1: it grows over the first points scrolled away from an edge.
-    /// Rounded, so the view is redrawn only while that changes, not on every scrolled point.
-    private static func amount(_ hidden: CGFloat) -> Double {
-        let raw = min(max(Double(hidden / fade), 0), 1)
-        return (raw * 20).rounded() / 20
+    private func cover(from start: UnitPoint, to end: UnitPoint) -> some View {
+        LinearGradient(
+            stops: [
+                .init(color: Theme.panel, location: 0),
+                .init(color: Theme.panel.opacity(0.72), location: 0.3),
+                .init(color: Theme.panel.opacity(0), location: 1),
+            ],
+            startPoint: start, endPoint: end
+        )
+        .frame(height: Self.reach)
+        .allowsHitTesting(false)
     }
 }
 
+/// How strongly each edge of a scrolling area is faded, 0…1.
 struct ScrollEdges: Equatable {
     var above: Double = 0
     var below: Double = 0
 }
 
-struct ScrollEdgesKey: PreferenceKey {
-    static var defaultValue = ScrollEdges()
-    static func reduce(value: inout ScrollEdges, nextValue: () -> ScrollEdges) { value = nextValue() }
+/// Sits inside a scroll view's content and reports how much is hidden above and below, as a strength
+/// that grows over the first `reach` points scrolled away from an edge. It asks the scroll view
+/// itself, which is the one place that always knows.
+struct ScrollWatcher: NSViewRepresentable {
+    let reach: CGFloat
+    let onChange: (ScrollEdges) -> Void
+
+    func makeNSView(context: Context) -> WatcherView {
+        let view = WatcherView()
+        view.reach = reach
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: WatcherView, context: Context) {
+        view.onChange = onChange
+        view.measureSoon() // the content may have grown or shrunk
+    }
+
+    final class WatcherView: NSView {
+        var reach: CGFloat = 36
+        var onChange: ((ScrollEdges) -> Void)?
+        private var last: ScrollEdges?
+        private var observers: [NSObjectProtocol] = []
+        private var pending = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopObserving()
+            guard window != nil, let scroll = enclosingScrollView else { return }
+            let center = NotificationCenter.default
+            scroll.contentView.postsBoundsChangedNotifications = true
+            scroll.contentView.postsFrameChangedNotifications = true
+            for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+                observers.append(center.addObserver(forName: name, object: scroll.contentView, queue: .main) { [weak self] _ in
+                    self?.measure()
+                })
+            }
+            if let document = scroll.documentView {
+                document.postsFrameChangedNotifications = true
+                observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: document, queue: .main) { [weak self] _ in
+                    self?.measure()
+                })
+            }
+            measureSoon()
+        }
+
+        deinit { stopObserving() }
+
+        private func stopObserving() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+        }
+
+        /// After the current layout pass: sizes are final then, and SwiftUI state may be changed.
+        func measureSoon() {
+            guard !pending else { return }
+            pending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.pending = false
+                self?.measure()
+            }
+        }
+
+        private func measure() {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
+            let visible = scroll.contentView.bounds, all = document.frame
+            let before = visible.minY - all.minY, after = all.maxY - visible.maxY
+            let flipped = document.isFlipped
+            let edges = ScrollEdges(above: strength(flipped ? before : after), below: strength(flipped ? after : before))
+            guard edges != last else { return }
+            last = edges
+            onChange?(edges)
+        }
+
+        /// Rounded to steps, so the list is redrawn only while the fade changes, not for every scrolled point.
+        private func strength(_ hidden: CGFloat) -> Double {
+            let raw = min(max(Double(hidden / reach), 0), 1)
+            return (raw * 20).rounded() / 20
+        }
+    }
 }
 
 /// Filters the list as you type. Esc clears it.
@@ -294,10 +358,11 @@ struct SearchBox: View {
     @Binding var query: String
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: Metrics.symbolGap) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundColor(Theme.secondary)
+                .frame(width: Metrics.symbol)
             TextField("Search sessions", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
@@ -310,11 +375,12 @@ struct SearchBox: View {
                         .foregroundColor(Theme.secondary)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 24)
                 .help("Clear search")
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
+        .padding(.horizontal, Metrics.inner)
+        .frame(height: Metrics.searchField)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
     }
 }
@@ -447,40 +513,44 @@ struct SessionRow: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: action) {
-                HStack(spacing: 11) {
-                    StatusDot(status: session.status, size: Metrics.rowDot)
+                HStack(spacing: Metrics.symbolGap) {
+                    StatusDot(status: session.status, size: Metrics.symbol)
                         .id(session.status) // restart the animation when the status changes
                     SessionText(session: session)
                     Spacer(minLength: 0)
-                    if session.unseen {
-                        Circle()
-                            .fill(Theme.claude)
-                            .frame(width: 8, height: 8)
-                            .help("Changed since you last went to it")
-                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(hoveringClose ? .white : Theme.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
-                    .contentShape(Circle())
+            // One place at the end of the row: the "unseen" dot, and the remove button while the mouse
+            // is on the row. Both end on the list's right margin.
+            ZStack(alignment: .trailing) {
+                if session.unseen {
+                    Circle()
+                        .fill(Theme.claude)
+                        .frame(width: 8, height: 8)
+                        .opacity(hovering ? 0 : 1)
+                        .help("Changed since you last went to it")
+                }
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(hoveringClose ? .white : Theme.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering ? 1 : 0) // only while the mouse is on the row
+                .onHover { hoveringClose = $0 }
+                .help("Remove from list")
             }
-            .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0) // only while the mouse is on the row
-            .onHover { hoveringClose = $0 }
-            .help("Remove from list")
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 8)
+        .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.row)
         .background(background)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { hovering = $0 }
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }
@@ -560,14 +630,14 @@ struct StatusDot: View {
                     .font(.system(size: 16 * scale, weight: .bold))
                     .foregroundColor(.white)
             case .done:
-                // Quiet on purpose: most of a 72-hour list is finished sessions.
+                // Quiet on purpose: most of a 24-hour list is finished sessions.
                 Circle().fill(Theme.raised)
                 Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 12 * scale, weight: .bold))
                     .foregroundColor(Theme.secondary)
             }
         }
-        .frame(width: 36, height: 36)
+        .frame(width: size, height: size)
         .onAppear { animate = true }
     }
 }
@@ -604,7 +674,7 @@ struct WaitingCard: View {
     @State private var animate = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Metrics.symbolGap) {
             ZStack {
                 Circle()
                     .fill(Theme.violet.opacity(0.45))
@@ -616,7 +686,7 @@ struct WaitingCard: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
             }
-            .frame(width: 36, height: 36)
+            .frame(width: Metrics.symbol, height: Metrics.symbol)
             .onAppear { animate = true }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -637,16 +707,16 @@ struct WaitingCard: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.violet))
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.violet))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.card))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -655,14 +725,14 @@ struct PermissionCard: View {
     let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Metrics.symbolGap) {
             ZStack {
                 Circle().fill(Theme.raised)
                 Image(systemName: "hand.raised")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Theme.violetLight)
             }
-            .frame(width: 36, height: 36)
+            .frame(width: Metrics.symbol, height: Metrics.symbol)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text("Allow watching the Claude app")
@@ -679,14 +749,14 @@ struct PermissionCard: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.violet))
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.violet))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.card))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
     }
 }
