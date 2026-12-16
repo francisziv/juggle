@@ -225,7 +225,8 @@ final class SessionStore: ObservableObject {
 
     var firstWaiting: Session? { sessions.first { $0.status == .waiting } }
     var waitingCount: Int { sessions.filter { $0.status == .waiting }.count }
-    var anyThinking: Bool { sessions.contains { $0.status == .thinking } }
+    /// How many sessions are working right now.
+    var thinkingCount: Int { sessions.filter { $0.status == .thinking }.count }
     /// Sessions that changed while the user wasn't in them.
     var unseenCount: Int { sessions.filter(\.unseen).count }
 
@@ -244,6 +245,17 @@ final class SessionStore: ObservableObject {
         }
         if let first = current.first { result.append(SessionGroup(label: first.groupLabel, sessions: current)) }
         return result
+    }
+
+    /// How many sessions each group has, whatever is typed in the search box.
+    var groupSizes: [Int] {
+        var sizes: [Int] = []
+        var last: String?
+        for s in sessions {
+            if s.groupLabel == last { sizes[sizes.count - 1] += 1 } else { sizes.append(1) }
+            last = s.groupLabel
+        }
+        return sizes
     }
 
     // MARK: - Events from the hook and the Chrome extension

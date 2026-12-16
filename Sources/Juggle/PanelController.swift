@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 
 /// Borderless floating panel that shows on every Space and never activates the app.
-/// It takes the keyboard only while the search box is in use.
+/// Only the list takes the keyboard, and only while its search box is in use.
 final class FloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    var allowsKey = false
+    override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
 }
 
@@ -46,25 +47,25 @@ final class ToastModel: ObservableObject {
 /// The widget: a round button that can be dragged anywhere. Hovering it opens the list of sessions
 /// above it (below, when there's no room above). While it's closed, a session that stops working
 /// shows its line for a few seconds.
+///
+/// The button, the list and the pop-up are three separate windows. The button's window never changes
+/// size, so the button can't move when the list opens or closes.
 final class PanelController: ObservableObject {
     /// The list is showing.
     @Published private(set) var expanded = false
-    /// Where the list opens relative to the round button.
-    @Published private(set) var listAbove = true
-    @Published private(set) var alignRight = true
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
     @Published private(set) var dragging = false
 
     private let panel: FloatingPanel
-    private let toastPanel: NSPanel
+    private let listPanel: FloatingPanel
+    private let toastPanel: FloatingPanel
     private let toast = ToastModel()
     private let store: SessionStore
     private var collapseWork: DispatchWorkItem?
-    private var shrinkWork: DispatchWorkItem?
     private var toastWork: DispatchWorkItem?
-    /// The window is sized for the list (it stays so a moment longer than `expanded`, while the list fades out).
-    private var windowExpanded = false
+    private var overButton = false
+    private var overList = false
     /// Where the round button is on screen.
     private var circleRect = NSRect.zero
     private var dragOffset = CGPoint.zero
@@ -86,19 +87,13 @@ final class PanelController: ObservableObject {
 
     init(store: SessionStore) {
         self.store = store
-        panel = FloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Metrics.circle, height: Metrics.circle),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        toastPanel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Metrics.toastWidth, height: Metrics.toast),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        for p in [panel, toastPanel] {
+        func makePanel(width: CGFloat, height: CGFloat) -> FloatingPanel {
+            let p = FloatingPanel(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
             p.level = .floating
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             p.isOpaque = false
@@ -107,15 +102,32 @@ final class PanelController: ObservableObject {
             p.hidesOnDeactivate = false
             p.isMovable = false
             p.appearance = NSAppearance(named: .darkAqua)
+            return p
         }
-        panel.becomesKeyOnlyIfNeeded = true
+        panel = makePanel(width: Metrics.circle, height: Metrics.circle)
+        listPanel = makePanel(width: Metrics.listWidth, height: 300)
+        toastPanel = makePanel(width: Metrics.toastWidth, height: Metrics.toast)
+        listPanel.allowsKey = true
+        listPanel.becomesKeyOnlyIfNeeded = true
+        listPanel.alphaValue = 0
         toastPanel.ignoresMouseEvents = true
         toastPanel.alphaValue = 0
 
-        let host = HoverHostingView(rootView: WidgetView(store: store, controller: self))
-        host.sizingOptions = [] // the window decides its size; the content follows
-        host.onHover = { [weak self] inside in self?.hoverChanged(inside) }
-        panel.contentView = host
+        let buttonHost = HoverHostingView(rootView: WidgetButton(store: store, controller: self))
+        buttonHost.sizingOptions = []
+        buttonHost.onHover = { [weak self] inside in
+            self?.overButton = inside
+            self?.hoverChanged()
+        }
+        panel.contentView = buttonHost
+
+        let listHost = HoverHostingView(rootView: ListWindowView(store: store, controller: self))
+        listHost.sizingOptions = [] // the window decides its size; the content follows
+        listHost.onHover = { [weak self] inside in
+            self?.overList = inside
+            self?.hoverChanged()
+        }
+        listPanel.contentView = listHost
 
         let toastHost = NSHostingView(rootView: ToastView(model: toast))
         toastHost.sizingOptions = []
@@ -156,16 +168,20 @@ final class PanelController: ObservableObject {
 
     // MARK: - Opening and closing the list
 
-    private func hoverChanged(_ inside: Bool) {
+    private func hoverChanged() {
         if dragging { return }
         collapseWork?.cancel()
-        if inside {
+        collapseWork = nil
+        if overButton || overList {
             setExpanded(true)
         } else {
             // While something is typed in the search box, the list stays open (Esc clears the search).
             guard store.query.isEmpty else { return }
-            // Small delay so the list doesn't flicker when the mouse brushes the edge.
-            let work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
+            // A short delay: time to cross from the button to the list, and no flicker at the edges.
+            let work = DispatchWorkItem { [weak self] in
+                self?.collapseWork = nil
+                self?.setExpanded(false)
+            }
             collapseWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
         }
@@ -174,48 +190,43 @@ final class PanelController: ObservableObject {
     private func storeChanged() {
         layout()
         // The search was just cleared with the mouse already away: close as if it had left now.
-        if expanded, store.query.isEmpty, !panel.frame.contains(NSEvent.mouseLocation), collapseWork == nil {
-            hoverChanged(false)
-        }
+        if expanded, store.query.isEmpty, !overButton, !overList, collapseWork == nil { hoverChanged() }
     }
 
-    private func setExpanded(_ value: Bool) {
+    private func setExpanded(_ value: Bool, animated: Bool = true) {
         collapseWork?.cancel()
         collapseWork = nil
         guard value != expanded else { return }
-        shrinkWork?.cancel()
         if value {
+            guard panel.isVisible else { return }
             hideToast()
-            windowExpanded = true
-            layout() // make room first, then let the list appear in it
-            withAnimation(.easeOut(duration: 0.16)) { expanded = true }
-        } else {
-            withAnimation(.easeIn(duration: 0.14)) { expanded = false }
-            if !store.query.isEmpty { store.query = "" }
-            // Shrink the window to the round button once the list has faded out.
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.windowExpanded = false
-                self.releaseKeyboard()
-                self.layout()
+            expanded = true
+            layout() // size and place the list before it shows
+            listPanel.alphaValue = 0
+            listPanel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                listPanel.animator().alphaValue = 1
             }
-            shrinkWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        } else {
+            overList = false
+            let finish = { [weak self] in
+                guard let self, !self.expanded else { return }
+                // Closing the list's window also hands the keyboard back, if the search box had it.
+                self.listPanel.orderOut(nil)
+                if !self.store.query.isEmpty { self.store.query = "" }
+            }
+            expanded = false
+            if animated {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.12
+                    listPanel.animator().alphaValue = 0
+                }, completionHandler: finish)
+            } else {
+                listPanel.alphaValue = 0
+                finish()
+            }
         }
-        refreshShadow()
-    }
-
-    /// After a search, hand the keyboard back to the app the user was in.
-    private func releaseKeyboard() {
-        guard panel.isKeyWindow else { return }
-        panel.makeFirstResponder(nil)
-        panel.orderOut(nil)
-        panel.orderFrontRegardless()
-    }
-
-    /// The window's shadow follows its visible shape; recompute it once the content has settled.
-    private func refreshShadow() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.panel.invalidateShadow() }
     }
 
     // MARK: - Dragging
@@ -224,18 +235,13 @@ final class PanelController: ObservableObject {
     func dragChanged() {
         let mouse = NSEvent.mouseLocation
         if !dragging {
-            collapseWork?.cancel()
-            collapseWork = nil
-            shrinkWork?.cancel()
+            setExpanded(false, animated: false)
             hideToast()
             dragOffset = CGPoint(x: mouse.x - circleRect.minX, y: mouse.y - circleRect.minY)
             dragging = true
-            expanded = false
-            windowExpanded = false
-            if !store.query.isEmpty { store.query = "" }
         }
         circleRect.origin = NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y)
-        panel.setFrame(circleRect, display: true)
+        panel.setFrameOrigin(circleRect.origin)
     }
 
     /// On release: the widget stays where it was dropped (kept inside the screen).
@@ -251,7 +257,6 @@ final class PanelController: ObservableObject {
             yFraction = min(max((center.y - visible.minY) / max(visible.height, 1), 0), 1)
         }
         layout()
-        refreshShadow()
     }
 
     private static func id(of screen: NSScreen) -> UInt32? {
@@ -277,16 +282,13 @@ final class PanelController: ObservableObject {
         let cx = min(max(visible.minX + visible.width * xFraction, visible.minX + inset + d / 2), visible.maxX - inset - d / 2)
         let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + d / 2), visible.maxY - inset - d / 2)
         circleRect = NSRect(x: cx - d / 2, y: cy - d / 2, width: d, height: d)
-        let right = cx > visible.midX
-        if right != alignRight { alignRight = right }
+        if panel.frame != circleRect { panel.setFrame(circleRect, display: true) }
 
-        guard windowExpanded else {
-            panel.setFrame(circleRect, display: true)
-            return
-        }
+        guard expanded else { return }
 
         // The list: above the button when it fits there (or there's more room), else below.
-        let rows = Metrics.rowsHeight(store.groups.map { $0.sessions.count })
+        // Its height follows all the sessions, not the search result, so it holds still while you type.
+        let rows = Metrics.rowsHeight(store.groupSizes)
         let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
             * (Metrics.cardTop + Metrics.card)
         let fixed = Metrics.padding * 2 + Metrics.header + Metrics.search + cards
@@ -294,21 +296,21 @@ final class PanelController: ObservableObject {
         let spaceAbove = visible.maxY - inset - circleRect.maxY - Metrics.gap
         let spaceBelow = circleRect.minY - Metrics.gap - (visible.minY + inset)
         let above = spaceAbove >= wanted || spaceAbove >= spaceBelow
-        if above != listAbove { listAbove = above }
         let height = max(min(wanted, above ? spaceAbove : spaceBelow), fixed + Metrics.row)
         let scroll = height - fixed
         if scroll != scrollHeight { scrollHeight = scroll }
 
+        let x = cx > visible.midX ? circleRect.maxX - Metrics.listWidth : circleRect.minX
         let listRect = NSRect(
-            x: right ? circleRect.maxX - Metrics.listWidth : circleRect.minX,
+            x: min(max(x, visible.minX + inset), visible.maxX - inset - Metrics.listWidth),
             y: above ? circleRect.maxY + Metrics.gap : circleRect.minY - Metrics.gap - height,
             width: Metrics.listWidth,
             height: height
         )
-        let frame = circleRect.union(listRect)
-        if frame != panel.frame {
-            panel.setFrame(frame, display: true)
-            refreshShadow()
+        if listPanel.frame != listRect {
+            listPanel.setFrame(listRect, display: true)
+            // The window's shadow follows its visible shape; recompute it once the content has settled.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.listPanel.invalidateShadow() }
         }
     }
 

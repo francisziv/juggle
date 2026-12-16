@@ -26,30 +26,21 @@ extension Color {
     }
 }
 
-/// The whole widget: the round button, and the list next to it while it's open.
-struct WidgetView: View {
+/// The list's own window: the list while it's open, nothing (and nothing animating) while it's closed.
+struct ListWindowView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
 
     var body: some View {
-        // The button sits in the corner of the window that doesn't move when the list opens.
-        let corner = Alignment(horizontal: controller.alignRight ? .trailing : .leading,
-                               vertical: controller.listAbove ? .bottom : .top)
-        let anchor = UnitPoint(x: controller.alignRight ? 1 : 0, y: controller.listAbove ? 1 : 0)
-        ZStack(alignment: corner) {
-            if controller.expanded {
-                SessionList(store: store, controller: controller)
-                    .padding(controller.listAbove ? .bottom : .top, Metrics.circle + Metrics.gap)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: anchor)))
-            }
-            WidgetButton(store: store, controller: controller)
+        ZStack {
+            if controller.expanded { SessionList(store: store, controller: controller) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
 /// The closed widget: drag it anywhere, hover it to open the list.
-/// It juggles while a session is working and counts the sessions that changed unseen.
+/// It juggles one ball per working session and counts the sessions that changed unseen.
 struct WidgetButton: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
@@ -62,7 +53,7 @@ struct WidgetButton: View {
             Circle().strokeBorder(needsYou ? Theme.violet : Theme.ring, lineWidth: needsYou ? 2 : 1)
                 .opacity(needsYou && pulse ? 0.35 : 1)
                 .animation(needsYou ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: pulse)
-            JuggleMark(active: store.anyThinking)
+            JuggleMark(working: store.thinkingCount)
                 .frame(width: 46, height: 46)
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
@@ -126,11 +117,17 @@ struct SessionList: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     if groups.isEmpty {
-                        Text(store.query.isEmpty ? "No sessions in the last 72 hours" : "No session matches")
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.secondary)
-                            .frame(maxWidth: .infinity, minHeight: Metrics.row, maxHeight: Metrics.row, alignment: .leading)
-                            .padding(.horizontal, 12)
+                        // The list keeps its height while you search, so an empty result shows in place.
+                        VStack(spacing: 6) {
+                            if !store.query.isEmpty {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 18, weight: .medium))
+                            }
+                            Text(store.query.isEmpty ? "No sessions in the last 72 hours" : "No results found")
+                                .font(.system(size: 12))
+                        }
+                        .foregroundColor(Theme.secondary)
+                        .frame(maxWidth: .infinity, minHeight: controller.scrollHeight, maxHeight: controller.scrollHeight)
                     }
                     ForEach(groups) { group in
                         Text(group.label)
@@ -186,7 +183,7 @@ struct SessionList: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Theme.raised)
                 .frame(width: 36, height: 36)
-                .overlay(JuggleMark(active: store.anyThinking).frame(width: 34, height: 34))
+                .overlay(JuggleMark(working: store.thinkingCount).frame(width: 34, height: 34))
             Text("Juggle")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.white)
@@ -241,12 +238,15 @@ struct SearchBox: View {
     }
 }
 
-/// The Juggle mark: three balls on the figure-eight path of a juggler's cascade.
-/// The balls travel along it while a session is working, and rest when nothing is.
+/// The Juggle mark: balls on the figure-eight path of a juggler's cascade.
+/// While sessions are working, one ball per working session travels along it.
+/// When nothing is working, it is the plain logo: three balls at rest.
 struct JuggleMark: View {
-    var active: Bool
+    /// How many sessions are working right now.
+    var working: Int
 
     var body: some View {
+        let active = working > 0
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { timeline in
             Canvas { context, size in
                 let w = size.width, h = size.height
@@ -270,18 +270,18 @@ struct JuggleMark: View {
                 )
 
                 let phase = active ? timeline.date.timeIntervalSinceReferenceDate * 1.8 : 0.62
-                let balls: [(offset: Double, color: Color, radius: CGFloat)] = [
-                    (0, .white, w * 0.095),
-                    (2 * .pi / 3, Theme.violetLight, w * 0.08),
-                    (4 * .pi / 3, Theme.claude, w * 0.08),
-                ]
-                for ball in balls {
-                    let p = point(phase + ball.offset)
+                // Up to 8 balls are drawn; past that they would be too small to count anyway.
+                let count = active ? min(working, 8) : 3
+                let colors: [Color] = [.white, Theme.violetLight, Theme.claude]
+                // Balls get smaller as they get more numerous, so they don't touch on the path.
+                let radius = w * (count <= 3 ? 0.085 : max(0.045, 0.27 / CGFloat(count)))
+                for i in 0..<count {
+                    let p = point(phase + Double(i) / Double(count) * 2 * .pi)
                     func disc(_ r: CGFloat) -> Path {
                         Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
                     }
-                    context.fill(disc(ball.radius + max(w * 0.035, 1)), with: .color(Theme.raised)) // lifts the ball off the path
-                    context.fill(disc(ball.radius), with: .color(ball.color))
+                    context.fill(disc(radius + max(w * 0.035, 1)), with: .color(Theme.raised)) // lifts the ball off the path
+                    context.fill(disc(radius), with: .color(colors[i % colors.count]))
                 }
             }
         }
@@ -349,7 +349,7 @@ struct SessionRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0.45)
+            .opacity(hovering ? 1 : 0) // only while the mouse is on the row
             .onHover { hoveringClose = $0 }
             .help("Remove from list")
         }
