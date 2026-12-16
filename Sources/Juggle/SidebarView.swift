@@ -241,13 +241,27 @@ struct SearchBox: View {
 /// The Juggle mark: balls on the figure-eight path of a juggler's cascade.
 /// While sessions are working, one ball per working session travels along it.
 /// When nothing is working, it is the plain logo: three balls at rest.
+///
+/// It is on screen all day, so it is kept calm: a faint path, soft colours, slow movement.
 struct JuggleMark: View {
     /// How many sessions are working right now.
     var working: Int
 
+    /// Each ball has its own colour and size, so they read as different things in the air.
+    private static let balls: [(light: UInt32, base: UInt32, size: CGFloat)] = [
+        (0xFFFFFF, 0xDCD3FF, 1.00), // pearl
+        (0xFFD2BF, 0xE8916F, 0.80), // peach
+        (0xCFC3FF, 0x8E75F5, 0.90), // violet
+        (0xBFEFE2, 0x6FC7AE, 0.70), // mint
+        (0xFFC9DE, 0xE07FA6, 0.84), // rose
+        (0xC6DBFF, 0x7C9FF2, 0.74), // sky
+        (0xFFE9B8, 0xE3B45C, 0.66), // amber
+        (0xE4E0F2, 0xA59FB8, 0.78), // silver
+    ]
+
     var body: some View {
         let active = working > 0
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !active)) { timeline in
             Canvas { context, size in
                 let w = size.width, h = size.height
                 let reach = w * 0.37
@@ -257,31 +271,51 @@ struct JuggleMark: View {
                     return CGPoint(x: w / 2 + reach * c / d, y: h / 2 + reach * 1.7 * s * c / d)
                 }
                 var track = Path()
-                for i in 0...72 {
-                    let p = point(Double(i) / 72 * 2 * .pi)
+                for i in 0...96 {
+                    let p = point(Double(i) / 96 * 2 * .pi)
                     if i == 0 { track.move(to: p) } else { track.addLine(to: p) }
                 }
                 track.closeSubpath()
                 context.stroke(
                     track,
-                    with: .linearGradient(Gradient(colors: [Theme.violet, Theme.claude]),
+                    with: .linearGradient(Gradient(colors: [Theme.violet.opacity(0.55), Theme.claude.opacity(0.45)]),
                                           startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)),
-                    style: StrokeStyle(lineWidth: max(w * 0.06, 1.4), lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: max(w * 0.035, 1), lineCap: .round, lineJoin: .round)
                 )
 
-                let phase = active ? timeline.date.timeIntervalSinceReferenceDate * 1.8 : 0.62
                 // Up to 8 balls are drawn; past that they would be too small to count anyway.
-                let count = active ? min(working, 8) : 3
-                let colors: [Color] = [.white, Theme.violetLight, Theme.claude]
-                // Balls get smaller as they get more numerous, so they don't touch on the path.
-                let radius = w * (count <= 3 ? 0.085 : max(0.045, 0.27 / CGFloat(count)))
+                let count = active ? min(working, Self.balls.count) : 3
+                // Balls get smaller as they get more numerous, so they don't crowd the path.
+                let unit = w * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
+                let time = active ? timeline.date.timeIntervalSinceReferenceDate * 0.85 : 0.72
+
+                func draw(_ index: Int, at u: Double, scale: CGFloat, opacity: Double) {
+                    let ball = Self.balls[index]
+                    // Like a thrown ball, it is a touch bigger at the top of each loop (nearer to you).
+                    let lift = 1 + 0.12 * CGFloat(abs(sin(u)))
+                    let r = unit * ball.size * scale * lift
+                    let p = point(u)
+                    let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                    var layer = context
+                    layer.opacity = opacity
+                    layer.fill(Path(ellipseIn: rect), with: .radialGradient(
+                        Gradient(colors: [Color(hex: ball.light), Color(hex: ball.base)]),
+                        center: CGPoint(x: p.x - r * 0.35, y: p.y - r * 0.35), startRadius: 0, endRadius: r * 1.5
+                    ))
+                }
+
                 for i in 0..<count {
-                    let p = point(phase + Double(i) / Double(count) * 2 * .pi)
-                    func disc(_ r: CGFloat) -> Path {
-                        Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                    let spread = Double(i) / Double(count) * 2 * .pi
+                    // Slower around the loops, quicker through the middle: the pace of a throw and a catch.
+                    func position(_ t: Double) -> Double { t + spread + 0.22 * sin(2 * (t + spread)) }
+                    if active {
+                        // A short fading tail, so the movement reads as a glide and not as steps.
+                        for step in stride(from: 4, through: 1, by: -1) {
+                            draw(i, at: position(time - Double(step) * 0.07),
+                                 scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
+                        }
                     }
-                    context.fill(disc(radius + max(w * 0.035, 1)), with: .color(Theme.raised)) // lifts the ball off the path
-                    context.fill(disc(radius), with: .color(colors[i % colors.count]))
+                    draw(i, at: position(time), scale: 1, opacity: 1)
                 }
             }
         }
