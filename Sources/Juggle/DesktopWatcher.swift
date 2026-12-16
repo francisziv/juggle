@@ -1,0 +1,398 @@
+import AppKit
+import ApplicationServices
+
+/// Experimental: follows chats and Code sessions (local or cloud) in the Claude desktop app through macOS Accessibility.
+/// It reads the open chat's buttons (Stop = thinking, an approval button or a question = needs you) and its address
+/// (claude.ai/chat/<id>), so a click can open that chat again. Only the chat that's open in the app is seen.
+/// It reacts to change events from the app; while a chat is thinking it also looks every 2 seconds,
+/// so it notices when the answer ends.
+final class DesktopWatcher {
+    static let bundleID = "com.anthropic.claudefordesktop"
+
+    private weak var store: SessionStore?
+    /// One connection per running Claude app. There can be several: `open -n` starts separate copies
+    /// (for example one per account), each its own process.
+    private var attached: [pid_t: (observer: AXObserver, element: AXUIElement)] = [:]
+    /// Where each session was last seen, so a click can bring that exact window forward.
+    private var lastSeen: [String: (pid: pid_t, window: AXUIElement)] = [:]
+    private var scanWork: DispatchWorkItem?
+    private var followUp: Timer?
+    private var seenWork = Set<String>()
+    private var lastKeys: [String: String] = [:]
+    private var enabled = false
+    private var permissionWait: Timer?
+
+    /// Called with true while watching is on but the Accessibility switch isn't, false once it is.
+    var onPermissionChange: ((Bool) -> Void)?
+
+    private let approvalText = try! NSRegularExpression(
+        pattern: "^(allow once|always allow|allow for this chat|allow|approve|deny)$",
+        options: [.caseInsensitive]
+    )
+
+    init(store: SessionStore) {
+        self.store = store
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            if Self.isClaude(n) { self?.attachIfPossible(prompt: false) }
+        }
+        ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            // Also the moment to pick up an Accessibility permission granted after enabling.
+            guard let self, self.enabled, Self.isClaude(n) else { return }
+            self.attachIfPossible(prompt: false)
+            self.scheduleScan()
+        }
+        ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard Self.isClaude(n),
+                  let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.detach(pid: app.processIdentifier)
+        }
+    }
+
+    private static func isClaude(_ n: Notification) -> Bool {
+        (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == bundleID
+    }
+
+    func setEnabled(_ on: Bool) {
+        enabled = on
+        if on {
+            attachIfPossible(prompt: true)
+        } else {
+            detachAll()
+            stopPermissionWait()
+            onPermissionChange?(false)
+            store?.removeAll { $0.id.hasPrefix("desktop-") }
+        }
+    }
+
+    /// Opens System Settings right on the Accessibility list.
+    static func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// While waiting for the switch: check every 2 seconds, for up to 3 minutes, then connect by itself.
+    private func startPermissionWait() {
+        guard permissionWait == nil else { return }
+        var ticks = 0
+        permissionWait = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            ticks += 1
+            if AXIsProcessTrusted() {
+                self.stopPermissionWait()
+                self.onPermissionChange?(false)
+                self.attachIfPossible(prompt: false)
+            } else if ticks >= 90 {
+                self.stopPermissionWait() // the panel's "Allow" row stays; clicking it starts waiting again
+            }
+        }
+    }
+
+    private func stopPermissionWait() {
+        permissionWait?.invalidate()
+        permissionWait = nil
+    }
+
+    /// From the panel's "Allow" row.
+    func requestPermission() {
+        Self.openAccessibilitySettings()
+        startPermissionWait()
+    }
+
+    // MARK: - Connecting to the app
+
+    private func attachIfPossible(prompt: Bool) {
+        guard enabled else { return }
+        // Asking once puts Juggle in the Accessibility list (switched off); then we open that list
+        // so only the switch is left to turn on, and connect by ourselves as soon as it is.
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: false] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else {
+            onPermissionChange?(true)
+            if prompt {
+                let ask = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(ask)
+                Self.openAccessibilitySettings()
+                startPermissionWait()
+            }
+            return
+        }
+        onPermissionChange?(false)
+        // Connect to every running copy of the Claude app that isn't connected yet.
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+        where attached[app.processIdentifier] == nil {
+            attach(pid: app.processIdentifier)
+        }
+        scheduleScan()
+    }
+
+    private func attach(pid: pid_t) {
+        let element = AXUIElementCreateApplication(pid)
+        // Electron apps expose their page to Accessibility only when asked.
+        AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            Unmanaged<DesktopWatcher>.fromOpaque(refcon).takeUnretainedValue().scheduleScan()
+        }
+        var obs: AXObserver?
+        guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return }
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let notifications = [
+            kAXFocusedWindowChangedNotification, kAXTitleChangedNotification, kAXValueChangedNotification,
+            kAXCreatedNotification, kAXUIElementDestroyedNotification, "AXLiveRegionChanged", "AXLoadComplete",
+        ]
+        for n in notifications { AXObserverAddNotification(obs, element, n as CFString, refcon) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+        attached[pid] = (obs, element)
+    }
+
+    private func detach(pid: pid_t) {
+        guard let a = attached.removeValue(forKey: pid) else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(a.observer), .defaultMode)
+        lastSeen = lastSeen.filter { $0.value.pid != pid }
+    }
+
+    private func detachAll() {
+        for pid in Array(attached.keys) { detach(pid: pid) }
+        followUp?.invalidate()
+        followUp = nil
+        scanWork?.cancel()
+        scanWork = nil
+    }
+
+    // MARK: - Jumping to a session
+
+    /// Brings forward the Claude window that shows this session. Returns false when a link should be used
+    /// instead (only safe with a single copy of the app: a link can't choose which copy or account opens it).
+    func focus(sessionID: String) -> Bool {
+        let single = attached.count <= 1
+        guard let seen = lastSeen[sessionID],
+              let app = NSRunningApplication(processIdentifier: seen.pid) else { return false }
+        let stillThere = findWebArea(seen.window).flatMap { sessionKey(from: url($0)) }.map { "desktop-\($0.id)" } == sessionID
+        if !stillThere && single { return false } // the window moved on to another chat: the link reopens this one
+        AXUIElementPerformAction(seen.window, kAXRaiseAction as CFString)
+        app.activate(options: [])
+        return true
+    }
+
+    private func findWebArea(_ root: AXUIElement) -> AXUIElement? {
+        var queue = [root]
+        var visited = 0
+        while !queue.isEmpty, visited < 400 {
+            let el = queue.removeFirst()
+            visited += 1
+            if string(el, kAXRoleAttribute) == "AXWebArea" { return el }
+            queue.append(contentsOf: children(el))
+        }
+        return nil
+    }
+
+    // MARK: - Reading the open chat
+
+    /// Many change events arrive while text streams in; read the window at most every 1.5 seconds.
+    private func scheduleScan() {
+        guard scanWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.scanWork = nil
+            self?.scan()
+        }
+        scanWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    /// Every window of the Claude app (it can have several), not just the one in front.
+    private func windows(of app: AXUIElement) -> [AXUIElement] {
+        let all = (value(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        if !all.isEmpty { return all }
+        return [element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)].compactMap { $0 }
+    }
+
+    private func scan() {
+        var anyThinking = false
+        for (pid, a) in attached {
+            for window in windows(of: a.element) {
+                if scanWindow(window, pid: pid) == .thinking { anyThinking = true }
+            }
+        }
+        // While any window is thinking, look again every 2 seconds so the end of the answer is noticed.
+        if anyThinking {
+            if followUp == nil {
+                followUp = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.scheduleScan() }
+            }
+        } else {
+            followUp?.invalidate()
+            followUp = nil
+        }
+    }
+
+    @discardableResult
+    private func scanWindow(_ window: AXUIElement, pid: pid_t) -> SessionStatus? {
+
+        var webArea: AXUIElement?
+        var stop = false
+        var approval = false
+        var visited = 0
+        var links: [String] = []
+
+        func walk(_ el: AXUIElement, depth: Int) {
+            if visited > 6000 || depth > 60 { return }
+            visited += 1
+            let role = string(el, kAXRoleAttribute)
+            if role == "AXWebArea", webArea == nil { webArea = el }
+            if role == kAXButtonRole {
+                let label = [string(el, kAXDescriptionAttribute), string(el, kAXTitleAttribute)]
+                    .compactMap { $0 }.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                if label.range(of: #"\b(stop|interrupt)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { stop = true }
+                let range = NSRange(label.startIndex..., in: label)
+                if approvalText.firstMatch(in: label, range: range) != nil { approval = true }
+            }
+            // In a Code session, the prompt box says "⌘↵ to queue" while Claude is working.
+            if role == kAXTextAreaRole || role == kAXTextFieldRole,
+               let placeholder = string(el, "AXPlaceholderValue"),
+               placeholder.range(of: "to queue", options: .caseInsensitive) != nil {
+                stop = true
+            }
+            // Claude asking you a multiple-choice question shows an "Asking a question" label.
+            if role == kAXStaticTextRole || role == kAXButtonRole,
+               let text = string(el, kAXValueAttribute) ?? string(el, kAXTitleAttribute) ?? string(el, kAXDescriptionAttribute),
+               text.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("Asking a question") == .orderedSame {
+                approval = true
+            }
+            // Sidebar entries are links whose label is "<session title> <status words>", e.g. "Awaiting input".
+            if role == "AXLink", let label = string(el, kAXDescriptionAttribute) ?? string(el, kAXTitleAttribute) {
+                links.append(label)
+            }
+            for child in children(el) { walk(child, depth: depth + 1) }
+        }
+        walk(window, depth: 0)
+
+        guard let web = webArea, let found = sessionKey(from: url(web)) else { return nil }
+        let chatID = found.id
+        lastSeen["desktop-\(chatID)"] = (pid, window)
+        let rawTitle = string(web, kAXTitleAttribute) ?? string(window, kAXTitleAttribute) ?? ""
+        let title = rawTitle.replacingOccurrences(of: #"\s*[-–|]\s*Claude( Code)?\s*$"#, with: "", options: .regularExpression)
+
+        // The sidebar shows each Code session's state next to its name; use the open session's entry.
+        if !title.isEmpty {
+            for label in links where label == title || label.hasPrefix(title + " ") {
+                let rest = String(label.dropFirst(title.count))
+                if rest.range(of: "Awaiting input", options: .caseInsensitive) != nil { approval = true }
+                if rest.range(of: #"\b(Running|Working|Thinking|In progress)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { stop = true }
+            }
+        }
+
+        // A question or approval waiting for you wins over "thinking".
+        let status: SessionStatus = approval ? .waiting : (stop ? .thinking : .done)
+        if status != .done { seenWork.insert(chatID) }
+
+        guard seenWork.contains(chatID) else { return status } // idle chats you only browsed stay out
+        let key = "\(status)|\(title)"
+        guard lastKeys[chatID] != key else { return status }
+        lastKeys[chatID] = key
+        store?.applyExternal(
+            id: "desktop-\(chatID)",
+            status: status,
+            title: title.isEmpty ? "Claude chat" : title,
+            url: found.link,
+            source: "Claude app"
+        )
+        return status
+    }
+
+    /// Which chat or Code session is open, and the claude:// link that opens it again.
+    /// Chats: claude.ai/chat/<id> (a documented link). Code sessions, local or cloud: the page's own
+    /// address under /code, opened through claude:// the same way.
+    private func sessionKey(from url: String?) -> (id: String, link: String)? {
+        guard let url, let comps = URLComponents(string: url) else { return nil }
+        let path = comps.path
+        let isID: (Character) -> Bool = { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+
+        if let range = path.range(of: "/chat/") {
+            let id = path[range.upperBound...].prefix(while: isID)
+            return id.isEmpty ? nil : (String(id), "claude://claude.ai/chat/\(id)")
+        }
+        // Code sessions (local or cloud) live at /epitaxy/session_<id> in the desktop app, /code/... on the web.
+        if let part = path.split(separator: "/").first(where: { $0.hasPrefix("session_") }), part.allSatisfy(isID) {
+            return ("code-\(part)", "claude://claude.ai\(path)")
+        }
+        if path.hasPrefix("/code") {
+            guard let last = path.split(separator: "/").last, last != "code", last.allSatisfy(isID) else { return nil }
+            return ("code-\(last)", "claude://claude.ai\(path)")
+        }
+        return nil
+    }
+
+    // MARK: - Debug snapshot
+
+    /// Writes what this app can see in the Claude desktop app to ~/Desktop/juggle-debug.txt.
+    func saveDebugSnapshot() {
+        var out: [String] = []
+        let trusted = AXIsProcessTrusted()
+        out.append("Accessibility permission: \(trusted)")
+        out.append("Watching enabled: \(enabled), connected copies: \(attached.count)")
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+        out.append("Claude app (\(Self.bundleID)) copies running: \(apps.count)")
+        let others = NSWorkspace.shared.runningApplications
+            .compactMap { $0.bundleIdentifier }
+            .filter { $0.lowercased().contains("claude") || $0.lowercased().contains("anthropic") }
+        out.append("Apps with claude/anthropic in their id: \(others)")
+
+        if trusted { for app in apps {
+            out.append("##### Claude app copy, pid \(app.processIdentifier) #####")
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            let allWindows = windows(of: element)
+            out.append("Windows found: \(allWindows.count)")
+            for (n, window) in allWindows.enumerated() {
+                out.append("=== Window \(n + 1) ===")
+                var count = 0
+                func dump(_ el: AXUIElement, _ depth: Int) {
+                    if count > 4000 || depth > 40 { return }
+                    count += 1
+                    var parts: [String] = [string(el, kAXRoleAttribute) ?? "?"]
+                    if let v = string(el, kAXSubroleAttribute) { parts.append("sub=" + v) }
+                    if let v = string(el, kAXDescriptionAttribute), !v.isEmpty { parts.append("desc=" + v) }
+                    if let v = string(el, kAXTitleAttribute), !v.isEmpty { parts.append("title=" + String(v.prefix(80))) }
+                    if let v = url(el) { parts.append("url=" + v) }
+                    if let v = string(el, "AXPlaceholderValue"), !v.isEmpty { parts.append("placeholder=" + String(v.prefix(60))) }
+                    if let v = string(el, kAXValueAttribute), !v.isEmpty { parts.append("value=" + String(v.prefix(60))) }
+                    out.append(String(repeating: "  ", count: depth) + parts.joined(separator: " | "))
+                    for c in children(el) { dump(c, depth + 1) }
+                }
+                dump(window, 0)
+                out.append("Elements listed: \(count)")
+            }
+        } }
+
+        let path = (NSHomeDirectory() as NSString).appendingPathComponent("Desktop/juggle-debug.txt")
+        try? out.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: "")
+    }
+
+    // MARK: - Accessibility helpers
+
+    private func value(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success ? v : nil
+    }
+
+    private func string(_ el: AXUIElement, _ attr: String) -> String? {
+        value(el, attr) as? String
+    }
+
+    private func element(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
+        guard let v = value(el, attr), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    private func children(_ el: AXUIElement) -> [AXUIElement] {
+        (value(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+    }
+
+    private func url(_ el: AXUIElement) -> String? {
+        guard let v = value(el, "AXURL") else { return nil }
+        if CFGetTypeID(v) == CFURLGetTypeID() { return (v as! URL).absoluteString }
+        return v as? String
+    }
+}
