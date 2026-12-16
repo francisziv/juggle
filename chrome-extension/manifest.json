@@ -1,15 +1,27 @@
 {
   "manifest_version": 3,
   "name": "Juggle (Chrome)",
-  "version": "0.2",
+  "version": "0.3",
   "description": "Shows your claude.ai chats in the Juggle panel on your Mac.",
-  "permissions": ["tabs"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "background": { "service_worker": "background.js" },
+  "permissions": [
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
-      "matches": ["https://claude.ai/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]

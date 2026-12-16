@@ -70,8 +70,8 @@ if ! pgrep -x Juggle >/dev/null 2>&1; then
 fi
 
 echo
-echo "Done. The panel is on the right edge of your screen."
-echo "Start or continue a Claude Code session to see it appear."
+echo "Done. Juggle is the round button near the bottom right of your screen: drag it anywhere."
+echo "Hover it to see your Claude sessions of the last 72 hours."
 if [ "$(defaults read "$BUNDLE_ID" watchDesktop 2>/dev/null)" = "1" ]; then
   echo "Claude desktop app: System Settings opened on Accessibility. Turn on the 'Juggle' switch."
 fi

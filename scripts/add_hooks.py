@@ -7,7 +7,10 @@ import sys
 from pathlib import Path
 
 HOOK_CMD = str(Path.home() / ".claude" / "hooks" / "sessions-hook.sh")
-EVENTS = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"]
+EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"]
+# Events only newer versions of Claude Code know. They are added only when the settings file already uses
+# them (so this Claude Code knows them): an unknown event name could make it reject the whole file.
+NEWER_EVENTS = ["StopFailure"]
 NEEDS_MATCHER = {"PreToolUse", "PostToolUse"}
 
 settings_path = Path.home() / ".claude" / "settings.json"
@@ -43,7 +46,7 @@ if "--remove" in sys.argv:
 
 hooks = settings.setdefault("hooks", {})
 added = []
-for event in EVENTS:
+for event in EVENTS + [e for e in NEWER_EVENTS if e in hooks]:
     groups = hooks.setdefault(event, [])
     already = any(
         h.get("command") == HOOK_CMD

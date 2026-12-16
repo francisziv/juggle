@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-enum SessionStatus: String {
+enum SessionStatus: String, Codable {
     case thinking, waiting, done
 
     var label: String {
@@ -22,25 +22,64 @@ enum SessionStatus: String {
     }
 }
 
-struct Session: Identifiable, Equatable {
+/// Where a session lives. The list is grouped by this plus the account.
+enum SessionKind: Int {
+    case code, desktop, web
+
+    var label: String {
+        switch self {
+        case .code: return "Claude Code"
+        case .desktop: return "Desktop app"
+        case .web: return "Web"
+        }
+    }
+}
+
+/// How good the title we hold is. A better source replaces a worse one, never the other way round.
+enum TitleSource: Int, Codable {
+    case placeholder, prompt, claude
+}
+
+struct Session: Identifiable, Equatable, Codable {
     let id: String
     var title: String
+    var titleSource: TitleSource = .placeholder
     var cwd: String
     var appBundle: String
     var termProgram: String
     /// How Claude Code was started, e.g. "claude-vscode" for the Cursor/VS Code chat panel, "cli" for a terminal.
     var entrypoint: String = ""
-    /// Set for sessions reported by the Chrome extension: the chat's URL and where it runs.
+    /// For chats: the address that opens it again (https://claude.ai/chat/… or claude://…).
     var url: String = ""
+    /// "Chrome" or "Claude app" for sessions that don't come from Claude Code hooks.
     var sourceOverride: String = ""
     var status: SessionStatus
     var since: Date
     var lastUpdate: Date
-    /// First message plus the latest few, used to write the AI title.
-    var prompts: [String] = []
-    var turns: Int = 0
+    /// The account the session belongs to (an email address when known).
+    var account: String = ""
+    /// Claude Code config folder that holds the session's transcript (there can be one per account).
+    var configDir: String = ""
+    /// Data folder of the Claude desktop app copy the session belongs to (one per account).
+    var dataDir: String = ""
+    /// The id under which the desktop watcher saw this session in a window, when it differs from `id`.
+    var desktopKey: String = ""
+    /// It finished or asked for the user, and the user hasn't gone to it since.
+    var unseen: Bool = false
+    /// Claude Code hooks report this session's status (so nothing else should guess it).
+    var hooked: Bool = false
 
     var project: String { (cwd as NSString).lastPathComponent }
+
+    var kind: SessionKind {
+        if sourceOverride == "Chrome" { return .web }
+        if sourceOverride == "Claude app" || entrypoint.lowercased().contains("desktop")
+            || appBundle.lowercased().contains("anthropic") { return .desktop }
+        return .code
+    }
+
+    /// Section the session is listed under, e.g. "Web · you@example.com".
+    var groupLabel: String { account.isEmpty ? kind.label : "\(kind.label) · \(account)" }
 
     /// Where the session runs, from the app that launched the hook.
     var sourceLabel: String {
@@ -53,7 +92,7 @@ struct Session: Identifiable, Equatable {
         if b.contains("ghostty") { return "Ghostty" }
         if b.contains("com.apple.terminal") { return "Terminal" }
         if b.contains("anthropic") { return "Claude app" }
-        if termProgram == "vscode" { return "Cursor" }
+        if termProgram == "vscode" || entrypoint.lowercased().contains("vscode") { return "Cursor" }
         return "Claude Code"
     }
 
@@ -74,33 +113,80 @@ struct Session: Identifiable, Equatable {
         let text: String
         if s < 60 { text = "now" }
         else if s < 3600 { text = "\(s / 60) min" }
-        else { text = "\(s / 3600) h" }
+        else if s < 48 * 3600 { text = "\(s / 3600) h" }
+        else { text = "\(s / 86400) d" }
         return status == .done && text != "now" ? text + " ago" : text
+    }
+
+    func matches(_ words: [String]) -> Bool {
+        let haystack = [title, project, account, kind.label, sourceLabel, status.label]
+            .joined(separator: " ")
+        return words.allSatisfy {
+            haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
     }
 }
 
-/// The JSON Claude Code sends to every hook on stdin (only the fields we use).
+/// The JSON Claude Code sends to every hook on stdin (only the fields we use),
+/// plus what the Chrome extension sends.
 struct HookPayload: Decodable {
-    let sessionId: String
-    let hookEventName: String?
-    let cwd: String?
-    let prompt: String?
-    let message: String?
-    // Sent by the Chrome extension (event "ExternalStatus").
-    let status: String?
+    var sessionId: String?
+    var hookEventName: String?
+    var cwd: String?
+    var prompt: String?
+    var message: String?
+    var transcriptPath: String?
+    // Sent by the Chrome extension (events "ExternalStatus" and "ExternalList").
+    var status: String?
+    var title: String?
+    var url: String?
+    var source: String?
+    var account: String?
+    var sessions: [ExternalItem]?
+    /// The chat's tab is in front and focused: the user is looking at it.
+    var visible: Bool?
+}
+
+/// One recent claude.ai chat, as listed by the Chrome extension.
+struct ExternalItem: Decodable {
+    let id: String
     let title: String?
-    let url: String?
-    let source: String?
+    let updatedAt: String?
+}
+
+struct SessionGroup: Identifiable {
+    let label: String
+    let sessions: [Session]
+    var id: String { label }
 }
 
 final class SessionStore: ObservableObject {
+    /// Sessions stay listed for this long after their last activity.
+    static let window: TimeInterval = 72 * 3600
+
     @Published private(set) var sessions: [Session] = [] {
+        didSet {
+            onChange?()
+            scheduleSave()
+        }
+    }
+    /// What's typed in the search box.
+    @Published var query = "" {
         didSet { onChange?() }
     }
     var onChange: (() -> Void)?
+    /// Called when a session stops working: it finished, hit an error, or needs the user.
+    var onNotice: ((Session, String) -> Void)?
 
-    private var cleanupTimer: Timer?
-    private let titler = Titler()
+    /// Rows the user removed, and when: they stay out until the session has newer activity.
+    private var dismissed: [String: Date] = [:]
+    /// Sessions that were working when Juggle last quit. The first look at the disk says if they still are.
+    private var wereThinking = Set<String>()
+    private var scannedOnce = false
+    private var housekeeping: Timer?
+    private var saveWork: DispatchWorkItem?
+    private let history = HistoryScanner()
+    private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
 
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
@@ -117,9 +203,19 @@ final class SessionStore: ObservableObject {
     }
 
     init() {
-        cleanupTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-            self?.removeStale()
+        load()
+        housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.tidy()
         }
+        // Sessions already on this Mac are listed right away, then the list is refreshed every minute.
+        history.onResult = { [weak self] found, book in
+            guard let self else { return }
+            self.accounts = book
+            self.merge(found, atLaunch: !self.scannedOnce)
+            self.scannedOnce = true
+        }
+        history.start()
+
         desktopWatcher = DesktopWatcher(store: self)
         desktopWatcher?.onPermissionChange = { [weak self] needs in
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
@@ -129,8 +225,28 @@ final class SessionStore: ObservableObject {
 
     var firstWaiting: Session? { sessions.first { $0.status == .waiting } }
     var waitingCount: Int { sessions.filter { $0.status == .waiting }.count }
+    var anyThinking: Bool { sessions.contains { $0.status == .thinking } }
+    /// Sessions that changed while the user wasn't in them.
+    var unseenCount: Int { sessions.filter(\.unseen).count }
 
-    // MARK: - Events from the hook
+    /// The list as shown: filtered by the search box, grouped by where each session lives and its account.
+    var groups: [SessionGroup] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let shown = words.isEmpty ? sessions : sessions.filter { $0.matches(words) }
+        var result: [SessionGroup] = []
+        var current: [Session] = []
+        for s in shown {
+            if let first = current.first, first.groupLabel != s.groupLabel {
+                result.append(SessionGroup(label: first.groupLabel, sessions: current))
+                current = []
+            }
+            current.append(s)
+        }
+        if let first = current.first { result.append(SessionGroup(label: first.groupLabel, sessions: current)) }
+        return result
+    }
+
+    // MARK: - Events from the hook and the Chrome extension
 
     func handle(body: Data, headers: [String: String]) {
         let decoder = JSONDecoder()
@@ -142,31 +258,50 @@ final class SessionStore: ObservableObject {
         let event = p.hookEventName ?? headers["x-hook-event"] ?? ""
         let now = Date()
 
+        if event == "ExternalList" {
+            mergeExternalList(p)
+            return
+        }
+        guard let id = p.sessionId, !id.isEmpty else { return }
+        // Scripted runs (claude -p, the SDKs) aren't sessions someone sits in.
+        if event != "ExternalStatus", (headers["x-entrypoint"] ?? "").lowercased().hasPrefix("sdk") { return }
+
         switch event {
-        case "UserPromptSubmit":
-            upsert(p, headers: headers, now: now) { s in
-                if s.title.isEmpty, let prompt = p.prompt { s.title = Self.titleFrom(prompt) }
-                s.status = .thinking
-                if let prompt = p.prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    s.prompts.append(prompt)
-                    if s.prompts.count > 6 { s.prompts.remove(at: 1) } // keep the first + the latest 5
-                    s.turns += 1
-                }
+        case "SessionStart":
+            // A session that was just opened: list it before its first message.
+            let known = sessions.contains { $0.id == id }
+            upsert(id, payload: p, headers: headers, now: now) { s in
+                if !known { s.status = .done }
             }
-            retitleIfNeeded(p.sessionId)
+            history.rescanSoon()
+        case "UserPromptSubmit":
+            upsert(id, payload: p, headers: headers, now: now) { s in
+                // Until Claude names the session, show the first line of the first message.
+                if s.titleSource == .placeholder, let prompt = p.prompt, !Self.titleFrom(prompt).isEmpty {
+                    s.title = Self.titleFrom(prompt)
+                    s.titleSource = .prompt
+                }
+                s.status = .thinking
+            }
+            history.rescanSoon()
         case "PreToolUse", "PostToolUse":
-            update(p.sessionId, now: now) { s in s.status = .thinking }
+            update(id, payload: p, headers: headers, now: now) { s in s.status = .thinking }
         case "Notification":
             let msg = (p.message ?? "").lowercased()
             // "Claude is waiting for your input" fires ~60s after a finished turn:
             // that's not a real question, so a finished session stays "Done".
             if msg.contains("waiting for your input"),
-               sessions.first(where: { $0.id == p.sessionId })?.status == .done { return }
-            upsert(p, headers: headers, now: now) { s in s.status = .waiting }
+               sessions.first(where: { $0.id == id })?.status == .done { return }
+            upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
         case "Stop":
-            update(p.sessionId, now: now) { s in s.status = .done }
+            update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            history.rescanSoon() // Claude may have just named or renamed the session
+        case "StopFailure":
+            // The turn ended on an error (for example the API refused the request).
+            update(id, payload: p, headers: headers, now: now, note: "Stopped on an error") { s in s.status = .done }
         case "SessionEnd":
-            sessions.removeAll { $0.id == p.sessionId }
+            // Closed, but it stays listed until its 72 hours are over.
+            update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
             let status: SessionStatus
@@ -175,10 +310,11 @@ final class SessionStore: ObservableObject {
             case "waiting": status = .waiting
             default: status = .done
             }
-            upsert(p, headers: headers, now: now) { s in
+            upsert(id, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
                 s.status = status
-                if let t = p.title, !t.isEmpty { s.title = t }
+                Self.setExternalTitle(&s, p.title ?? "")
                 if let u = p.url, u.hasPrefix("https://claude.ai/") { s.url = u }
+                if let a = p.account, !a.isEmpty { s.account = a }
                 s.sourceOverride = "Chrome"
             }
         default:
@@ -186,63 +322,125 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    private func upsert(_ p: HookPayload, headers: [String: String], now: Date, _ change: (inout Session) -> Void) {
-        if let i = sessions.firstIndex(where: { $0.id == p.sessionId }) {
-            var s = sessions[i]
-            let before = s.status
-            if let e = headers["x-entrypoint"], !e.isEmpty { s.entrypoint = e }
-            change(&s)
-            if s.status != before { s.since = now }
-            s.lastUpdate = now
-            sessions[i] = s
-        } else {
-            var s = Session(
-                id: p.sessionId,
-                title: "",
-                cwd: p.cwd ?? "",
-                appBundle: headers["x-app-bundle"] ?? "",
-                termProgram: headers["x-term-program"] ?? "",
-                entrypoint: headers["x-entrypoint"] ?? "",
-                status: .thinking,
-                since: now,
-                lastUpdate: now
+    /// The Chrome extension's list of the account's recent chats.
+    private func mergeExternalList(_ p: HookPayload) {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
+            guard !item.id.isEmpty, item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
+                  let stamp = item.updatedAt,
+                  let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
+            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return ScannedSession(
+                id: "web-\(item.id)",
+                title: title.isEmpty ? "New chat" : title,
+                titleSource: title.isEmpty ? .placeholder : .claude,
+                lastActivity: date,
+                account: p.account ?? "",
+                sourceOverride: "Chrome",
+                url: "https://claude.ai/chat/\(item.id)"
             )
-            change(&s)
-            if s.title.isEmpty { s.title = s.project.isEmpty ? "Claude session" : s.project }
-            sessions.append(s)
         }
-        sortSessions()
+        merge(found)
     }
 
-    private func update(_ id: String, now: Date, _ change: (inout Session) -> Void) {
-        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
-        var s = sessions[i]
+    /// Chat titles come from Claude; "New chat" is only a stand-in until the chat has one.
+    private static func setExternalTitle(_ s: inout Session, _ raw: String) {
+        let title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isStandIn = title.isEmpty || ["claude", "claude chat", "new chat"].contains(title.lowercased())
+        if !isStandIn {
+            s.title = title
+            s.titleSource = .claude
+        } else if s.title.isEmpty {
+            s.title = "New chat"
+        }
+    }
+
+    /// `seen`: the user is looking at the session right now, so its changes aren't "unseen".
+    private func upsert(_ id: String, payload p: HookPayload, headers: [String: String], now: Date,
+                        hooked: Bool = true, seen: Bool = false, _ change: (inout Session) -> Void) {
+        dismissed[id] = nil
+        var list = sessions
+        var s: Session
+        let index = list.firstIndex { $0.id == id }
+        if let index {
+            s = list[index]
+        } else {
+            s = Session(id: id, title: "", cwd: p.cwd ?? "", appBundle: "", termProgram: "",
+                        status: .thinking, since: now, lastUpdate: now)
+        }
+        if hooked { fill(&s, from: p, headers: headers) }
+
         let before = s.status
         change(&s)
         if s.status != before { s.since = now }
         s.lastUpdate = now
-        sessions[i] = s
-        sortSessions()
+        if s.title.isEmpty { s.title = s.project.isEmpty ? "Claude session" : s.project }
+        let stopped = Self.markStopped(&s, before: index == nil ? nil : before)
+        if seen { s.unseen = false }
+
+        if let index { list[index] = s } else { list.append(s) }
+        sessions = Self.sorted(list)
+        if stopped { onNotice?(s, s.status.label) }
     }
 
-    private func sortSessions() {
-        sessions.sort { a, b in
-            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.since > b.since
+    /// What a hook event says about where its session runs. A session first listed from disk has none of it
+    /// yet: its first hook event fills it in.
+    private func fill(_ s: inout Session, from p: HookPayload, headers: [String: String]) {
+        s.hooked = true
+        if s.cwd.isEmpty, let cwd = p.cwd { s.cwd = cwd }
+        if s.appBundle.isEmpty, let b = headers["x-app-bundle"], !b.isEmpty { s.appBundle = b }
+        if s.termProgram.isEmpty, let t = headers["x-term-program"], !t.isEmpty { s.termProgram = t }
+        if let e = headers["x-entrypoint"], !e.isEmpty { s.entrypoint = e }
+        if let path = p.transcriptPath, let range = path.range(of: "/projects/", options: .backwards) {
+            s.configDir = String(path[..<range.lowerBound])
+            if s.account.isEmpty { s.account = accounts.byConfigDir[s.configDir] ?? "" }
         }
     }
 
-    /// Ask Claude for an overall title after the 1st message, then refresh it every 4 messages
-    /// as the session's focus becomes clearer.
-    private func retitleIfNeeded(_ id: String) {
-        guard let s = sessions.first(where: { $0.id == id }),
-              s.turns == 1 || (s.turns > 0 && s.turns % 4 == 0) else { return }
-        titler.requestTitle(sessionID: id, project: s.project, prompts: s.prompts) { [weak self] title in
-            guard let self, let i = self.sessions.firstIndex(where: { $0.id == id }) else { return }
-            self.sessions[i].title = title
+    private func update(_ id: String, payload p: HookPayload, headers: [String: String], now: Date,
+                        note: String? = nil, _ change: (inout Session) -> Void) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        var list = sessions
+        var s = list[i]
+        fill(&s, from: p, headers: headers)
+        let before = s.status
+        change(&s)
+        if s.status != before { s.since = now }
+        s.lastUpdate = now
+        let stopped = Self.markStopped(&s, before: before)
+        list[i] = s
+        sessions = Self.sorted(list)
+        if stopped { onNotice?(s, note ?? s.status.label) }
+    }
+
+    /// True when the session just stopped working: it now needs the user, or it was running and ended.
+    /// Such a session is marked unseen until the user goes to it; one that is working again was clearly seen.
+    /// `before` is nil for a session that was just added to the list.
+    private static func markStopped(_ s: inout Session, before: SessionStatus?) -> Bool {
+        let nowWaiting = s.status == .waiting && before != .waiting
+        let finished = s.status == .done && before == .thinking
+        if nowWaiting || finished {
+            s.unseen = true
+            return true
+        }
+        if s.status == .thinking { s.unseen = false }
+        return false
+    }
+
+    /// Sections in a steady order (kind, then account); inside one: needs you, running, then newest first.
+    private static func sorted(_ list: [Session]) -> [Session] {
+        list.sorted { a, b in
+            if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
+            if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
+            if a.status.rank != b.status.rank { return a.status.rank < b.status.rank }
+            if a.since != b.since { return a.since > b.since }
+            return a.id < b.id
         }
     }
 
-    /// First line of the first prompt, trimmed to a short title (shown until the AI title arrives).
+    /// First line of the first prompt, trimmed to a short title (shown until Claude names the session).
     static func titleFrom(_ prompt: String) -> String {
         let line = prompt
             .split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
@@ -250,11 +448,82 @@ final class SessionStore: ObservableObject {
         return clean.count > 46 ? String(clean.prefix(45)) + "…" : clean
     }
 
+    // MARK: - Sessions found on this Mac or listed by the extension
+
+    /// Adds sessions that aren't listed yet (as finished) and refreshes the title and account of those that are.
+    /// At launch, a session Claude Code reports as working is listed as "Thinking" straight away;
+    /// after that, its hooks are the ones that say when it starts and stops.
+    func merge(_ found: [ScannedSession], atLaunch: Bool = false) {
+        let now = Date()
+        var list = sessions
+        for f in found {
+            guard now.timeIntervalSince(f.lastActivity) < Self.window else { continue }
+            if let at = dismissed[f.id] {
+                if f.lastActivity <= at { continue }
+                dismissed[f.id] = nil // active again since it was removed
+            }
+            if let i = list.firstIndex(where: { $0.id == f.id }) {
+                var s = list[i]
+                if !f.title.isEmpty, f.titleSource.rawValue >= s.titleSource.rawValue {
+                    s.title = f.title
+                    s.titleSource = f.titleSource
+                }
+                if !f.account.isEmpty { s.account = f.account }
+                if s.cwd.isEmpty { s.cwd = f.cwd }
+                if s.entrypoint.isEmpty { s.entrypoint = f.entrypoint }
+                if s.url.isEmpty { s.url = f.url }
+                if !f.sourceOverride.isEmpty { s.sourceOverride = f.sourceOverride }
+                if !f.configDir.isEmpty { s.configDir = f.configDir }
+                if !f.dataDir.isEmpty { s.dataDir = f.dataDir }
+                if s.status == .done, f.lastActivity > s.lastUpdate {
+                    s.lastUpdate = f.lastActivity
+                    s.since = f.lastActivity
+                }
+                if atLaunch, f.busy, s.status == .done, wereThinking.contains(s.id) {
+                    s.status = .thinking
+                    s.lastUpdate = now
+                }
+                list[i] = s
+            } else {
+                var s = Session(id: f.id, title: f.title, cwd: f.cwd, appBundle: "", termProgram: "",
+                                status: .done, since: f.lastActivity, lastUpdate: f.lastActivity)
+                s.titleSource = f.titleSource
+                s.entrypoint = f.entrypoint
+                s.url = f.url
+                s.sourceOverride = f.sourceOverride
+                s.account = f.account
+                s.configDir = f.configDir
+                s.dataDir = f.dataDir
+                if s.title.isEmpty { s.title = s.project.isEmpty ? "Claude session" : s.project }
+                if atLaunch, f.busy {
+                    s.status = .thinking
+                    s.lastUpdate = now
+                }
+                list.append(s)
+            }
+        }
+        if atLaunch { wereThinking = [] }
+        // Chats seen in a desktop app window learn their account once the accounts are known.
+        for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
+            if let label = accounts.byDataDir[list[i].dataDir], !label.isEmpty { list[i].account = label }
+        }
+        let result = Self.sorted(list)
+        if result != sessions { sessions = result }
+    }
+
     // MARK: - Actions
 
-    func clearDone() { sessions.removeAll { $0.status == .done } }
+    /// Removes a row. It comes back only if the session has new activity.
+    func remove(_ id: String) { dismiss { $0.id == id } }
 
-    func remove(_ id: String) { sessions.removeAll { $0.id == id } }
+    func clearDone() { dismiss { $0.status == .done } }
+
+    private func dismiss(where shouldRemove: (Session) -> Bool) {
+        let now = Date()
+        for s in sessions where shouldRemove(s) { dismissed[s.id] = now }
+        sessions.removeAll(where: shouldRemove)
+        scheduleSave()
+    }
 
     func requestDesktopPermission() { desktopWatcher?.requestPermission() }
 
@@ -262,54 +531,168 @@ final class SessionStore: ObservableObject {
 
     func removeAll(where shouldRemove: (Session) -> Bool) { sessions.removeAll(where: shouldRemove) }
 
+    func accountLabel(forDataDir dir: String) -> String { accounts.byDataDir[dir] ?? "" }
+
     /// Status from a watcher inside this app (the Claude desktop app watcher).
-    func applyExternal(id: String, status: SessionStatus, title: String, url: String, source: String) {
-        // A local Code session in the desktop app also reports through hooks; if that id is already listed,
-        // keep the hook's version and don't add a second row for the same session.
+    /// `seen`: that window is in front, so the user is looking at the session.
+    func applyExternal(id: String, status: SessionStatus, title: String, url: String, source: String,
+                       dataDir: String = "", seen: Bool = false) {
+        // A Code session in the desktop app is usually listed already, from its hooks or from the app's own
+        // records on disk. Then the window only adds what it knows (how to bring it forward), not a second row.
         let prefix = "desktop-code-"
         if id.hasPrefix(prefix) {
             let raw = String(id.dropFirst(prefix.count))
-            if sessions.contains(where: { $0.id == raw || raw.hasSuffix($0.id) }) { return }
+            let match = sessions.firstIndex { $0.id == raw || raw.hasSuffix($0.id) || $0.desktopKey == id }
+                ?? sessions.firstIndex {
+                    $0.kind == .desktop && !$0.id.hasPrefix("desktop-") && !title.isEmpty && $0.title == title
+                        && ($0.dataDir.isEmpty || dataDir.isEmpty || $0.dataDir == dataDir)
+                }
+            if let i = match {
+                var list = sessions
+                var s = list[i]
+                s.desktopKey = id
+                s.url = url
+                // Hooks know the status better; without them (Cowork), the window is all we have.
+                let before = s.status
+                if !s.hooked, s.status != status {
+                    s.status = status
+                    s.since = Date()
+                    s.lastUpdate = Date()
+                }
+                let stopped = Self.markStopped(&s, before: before)
+                if seen { s.unseen = false }
+                list[i] = s
+                let result = Self.sorted(list)
+                if result != sessions { sessions = result }
+                if stopped { onNotice?(s, s.status.label) }
+                return
+            }
         }
-        let p = HookPayload(sessionId: id, hookEventName: "ExternalStatus", cwd: nil, prompt: nil, message: nil,
-                            status: nil, title: title, url: url, source: source)
-        upsert(p, headers: [:], now: Date()) { s in
+        var p = HookPayload()
+        p.sessionId = id
+        upsert(id, payload: p, headers: [:], now: Date(), hooked: false, seen: seen) { s in
             s.status = status
-            if !title.isEmpty { s.title = title }
+            Self.setExternalTitle(&s, title)
             s.url = url
             s.sourceOverride = source
+            if !dataDir.isEmpty {
+                s.dataDir = dataDir
+                s.account = self.accounts.byDataDir[dataDir] ?? s.account
+            }
         }
     }
 
-    private func removeStale() {
+    /// The desktop app copy that showed these sessions quit: nothing in it is running any more.
+    func markDone(ids: Set<String>) {
         let now = Date()
-        sessions.removeAll { s in
-            let age = now.timeIntervalSince(s.lastUpdate)
-            return (s.status == .done && age > 6 * 3600) || age > 12 * 3600
+        var list = sessions
+        for i in list.indices where list[i].status != .done
+            && (ids.contains(list[i].id) || ids.contains(list[i].desktopKey)) && !list[i].hooked {
+            list[i].status = .done
+            list[i].since = now
         }
+        let result = Self.sorted(list)
+        if result != sessions { sessions = result }
     }
 
-    /// Bring the session's window to the front.
+    /// Every 30 seconds: drop what's older than 72 hours, and settle web chats that stopped reporting.
+    private func tidy() {
+        let now = Date()
+        var list = sessions.filter { now.timeIntervalSince($0.lastUpdate) < Self.window }
+        // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
+        // the chat isn't running any more as far as we can tell.
+        for i in list.indices where list[i].kind == .web && list[i].status != .done
+            && now.timeIntervalSince(list[i].lastUpdate) > 150 {
+            list[i].status = .done
+            list[i].since = list[i].lastUpdate
+        }
+        // A Claude Code session reports every step. Hours of silence mean it ended without saying so.
+        for i in list.indices where list[i].kind != .web && list[i].status == .thinking
+            && now.timeIntervalSince(list[i].lastUpdate) > 3 * 3600 {
+            list[i].status = .done
+            list[i].since = list[i].lastUpdate
+        }
+        let result = Self.sorted(list)
+        if result != sessions { sessions = result }
+        let before = dismissed.count
+        dismissed = dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
+        if dismissed.count != before { scheduleSave() }
+    }
+
+    // MARK: - Remembering the list between restarts
+
+    private struct Saved: Codable {
+        var sessions: [Session]
+        var dismissed: [String: Date]
+    }
+
+    private static var stateURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Juggle/state.json")
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: Self.stateURL),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        let now = Date()
+        dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
+        var list = saved.sessions.filter { now.timeIntervalSince($0.lastUpdate) < Self.window }
+        // We can't know what kept running while Juggle was closed; a running session says so with its next step.
+        for i in list.indices where list[i].status == .thinking {
+            wereThinking.insert(list[i].id)
+            list[i].status = .done
+            list[i].since = list[i].lastUpdate
+        }
+        sessions = Self.sorted(list)
+    }
+
+    private func scheduleSave() {
+        guard saveWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.saveWork = nil
+            let saved = Saved(sessions: self.sessions, dismissed: self.dismissed)
+            guard let data = try? JSONEncoder().encode(saved) else { return }
+            let url = Self.stateURL
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
+    // MARK: - Jumping to a session
+
+    /// Bring the session's window to the front, or open it again if it was closed.
     func jump(to s: Session) {
+        // Going to a session is what "seeing" it means.
+        if let i = sessions.firstIndex(where: { $0.id == s.id }), sessions[i].unseen {
+            var list = sessions
+            list[i].unseen = false
+            sessions = list
+        }
         if s.url.hasPrefix("claude://") {
             // In the Claude desktop app: bring forward the window showing it (right copy of the app, right
             // account); if that window moved on and there's a single copy, its link reopens it.
-            if desktopWatcher?.focus(sessionID: s.id) == true { return }
+            let key = s.desktopKey.isEmpty ? s.id : s.desktopKey
+            if desktopWatcher?.focus(sessionID: key) == true { return }
             run("/usr/bin/open", [s.url])
             return
         }
-        if s.sourceLabel == "Chrome" {
+        if s.kind == .web {
             if !s.url.isEmpty, focusChromeTab(url: s.url) { return }
-            run("/usr/bin/open", ["-b", "com.google.Chrome"])
+            // No tab shows it any more: open the chat again.
+            run("/usr/bin/open", ["-b", "com.google.Chrome"] + (s.url.isEmpty ? [] : [s.url]))
+            return
+        }
+        if s.kind == .desktop {
+            openDesktopApp(dataDir: s.dataDir)
             return
         }
         if s.isEditor, !s.cwd.isEmpty {
-            // Opening the project folder focuses the existing Cursor window for it.
-            if !s.appBundle.isEmpty {
-                run("/usr/bin/open", ["-b", s.appBundle, s.cwd])
-            } else {
-                run("/usr/bin/open", ["-a", "Cursor", s.cwd])
-            }
+            // Opening the project folder focuses the existing editor window for it.
+            run("/usr/bin/open", ["-b", editorBundle(for: s), s.cwd])
             // Then switch to the session's own Claude tab in that window.
             if s.isEditorTab,
                let id = s.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
@@ -320,15 +703,108 @@ final class SessionStore: ObservableObject {
             }
             return
         }
-        if !s.appBundle.isEmpty,
+        // A terminal session. If it's still open, bring its terminal forward.
+        if let pid = livePID(of: s) {
+            if let app = owningApp(of: pid) { app.activate(options: [.activateAllWindows]) }
+            return
+        }
+        if !s.appBundle.isEmpty, s.status != .done,
            let app = NSRunningApplication.runningApplications(withBundleIdentifier: s.appBundle).first {
             app.activate(options: [.activateAllWindows])
+            return
+        }
+        resumeInTerminal(s)
+    }
+
+    private func editorBundle(for s: Session) -> String {
+        if !s.appBundle.isEmpty { return s.appBundle }
+        let cursor = "com.todesktop.230313mzl4w4u92", vscode = "com.microsoft.VSCode"
+        let cursorRuns = !NSRunningApplication.runningApplications(withBundleIdentifier: cursor).isEmpty
+        let vscodeRuns = !NSRunningApplication.runningApplications(withBundleIdentifier: vscode).isEmpty
+        return vscodeRuns && !cursorRuns ? vscode : cursor
+    }
+
+    /// Brings forward the copy of the Claude desktop app that uses this data folder, or starts it.
+    private func openDesktopApp(dataDir: String) {
+        let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
+        if let app = copies.first(where: { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir })
+            ?? (dataDir.isEmpty ? copies.first : nil) {
+            app.activate(options: [.activateAllWindows])
+            return
+        }
+        if dataDir.isEmpty || dataDir == DesktopWatcher.defaultDataDir {
+            run("/usr/bin/open", ["-b", DesktopWatcher.bundleID])
+        } else {
+            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID, "--args", "--user-data-dir=\(dataDir)"])
+        }
+    }
+
+    /// Claude Code keeps one small file per running session (<config folder>/sessions/<pid>.json).
+    private func livePID(of s: Session) -> pid_t? {
+        let dirs = s.configDir.isEmpty ? HistoryScanner.configDirs() : [s.configDir]
+        for dir in dirs {
+            let folder = URL(fileURLWithPath: dir).appendingPathComponent("sessions")
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: file),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      json["sessionId"] as? String == s.id,
+                      let pid = (json["pid"] as? NSNumber)?.int32Value,
+                      kill(pid, 0) == 0 else { continue }
+                return pid
+            }
+        }
+        return nil
+    }
+
+    /// The app whose window the process runs in: the first regular app among its parents.
+    private func owningApp(of pid: pid_t) -> NSRunningApplication? {
+        var current = pid
+        for _ in 0..<12 {
+            if let app = NSRunningApplication(processIdentifier: current), app.activationPolicy == .regular {
+                return app
+            }
+            var info = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.stride
+            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, current]
+            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+            let parent = info.kp_eproc.e_ppid
+            if parent <= 1 { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    /// A terminal session that was closed: open Terminal and continue it there.
+    private func resumeInTerminal(_ s: Session) {
+        // Only ids that look like Claude Code's are put on a command line.
+        guard s.kind == .code, !s.id.isEmpty,
+              s.id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return }
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        var lines = ["#!/bin/zsh"]
+        if !s.cwd.isEmpty { lines.append("cd \(quoted(s.cwd)) 2>/dev/null") }
+        let defaultDir = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
+        if !s.configDir.isEmpty, s.configDir != defaultDir {
+            lines.append("export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))")
+        }
+        // Through the user's own shell, so `claude` is found the way it is in their terminal.
+        lines.append("exec /bin/zsh -lic \(quoted("claude --resume \(s.id)"))")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("juggle-resume-\(s.id).command")
+        do {
+            try lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            run("/usr/bin/open", [file.path])
+        } catch {
+            NSLog("Juggle: could not prepare the resume command: \(error)")
         }
     }
 
     /// Finds the Chrome tab showing this chat and brings it (and its window) to the front.
     /// The first time, macOS asks to let Juggle control Google Chrome.
     private func focusChromeTab(url: String) -> Bool {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").isEmpty else {
+            return false
+        }
         let safe = url.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = """
         tell application "Google Chrome"

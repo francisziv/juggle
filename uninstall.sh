@@ -10,4 +10,5 @@ rm -f "$HOME/.claude/hooks/sessions-hook.sh"
 rm -rf "$HOME/Applications/Juggle.app"
 tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
 defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+rm -rf "$HOME/Library/Application Support/Juggle"
 echo "Removed. If you loaded the Chrome extension, remove it in chrome://extensions."
