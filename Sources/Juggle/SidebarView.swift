@@ -541,19 +541,21 @@ struct GroupHeader: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // The name first (the chips give way to it), but folded it leaves room for at least one.
+                    .frame(maxWidth: folded ? 170 : .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                     .besideIcons()
                 Spacer(minLength: 6)
                 if folded {
-                    if group.waiting > 0 {
-                        chip("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", text: .white, fill: Theme.violetFill)
+                    // As many of the chips as fit beside the name, the most pressing first.
+                    ViewThatFits(in: .horizontal) {
+                        chips(upTo: 4)
+                        chips(upTo: 3)
+                        chips(upTo: 2)
+                        chips(upTo: 1)
                     }
-                    if group.thinking > 0 {
-                        chip("\(group.thinking) working", text: Ink.working.colour, fill: Theme.raised)
-                    }
-                    if group.unseen > 0 {
-                        chip("\(group.unseen) unseen", text: Ink.working.colour, fill: Theme.claude.opacity(0.16))
-                    }
-                    chip("\(group.sessions.count)", text: Theme.chipText, fill: Theme.raised)
+                    .besideIcons()
                 }
             }
             .foregroundColor(hovering ? .white : Theme.chipText)
@@ -575,6 +577,18 @@ struct GroupHeader: View {
             }
         } else {
             Hairline()
+        }
+    }
+
+    /// What is going on inside a folded group, most pressing first: needs you, working, unseen, how many.
+    private func chips(upTo limit: Int) -> some View {
+        var all: [(String, Color, Color)] = []
+        if group.waiting > 0 { all.append(("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", .white, Theme.violetFill)) }
+        if group.thinking > 0 { all.append(("\(group.thinking) working", Ink.working.colour, Theme.raised)) }
+        if group.unseen > 0 { all.append(("\(group.unseen) unseen", Ink.working.colour, Theme.claude.opacity(0.16))) }
+        all.append(("\(group.sessions.count)", Theme.chipText, Theme.raised))
+        return HStack(spacing: 6) {
+            ForEach(Array(all.prefix(limit).enumerated()), id: \.offset) { _, c in chip(c.0, text: c.1, fill: c.2) }
         }
     }
 
