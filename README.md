@@ -61,7 +61,7 @@ Everything stays on your Mac. The app only listens on `127.0.0.1`, and keeps its
 - Titles are the ones Claude gave the sessions; Juggle doesn't write its own. Until a Claude Code session has one, the first line of your first message is shown.
 - For Claude Code, Juggle reads the start and end of each recent transcript (`~/.claude*/projects`) for the title, folder and account, and the account's email from `.claude.json`. For the desktop app it reads the records of its Code and Cowork sessions.
 - The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 24 hours. It also lists your Claude Code sessions on the web (claude.ai/code) of the last 24 hours with their state (working, needs you, done, hit an error), asking claude.ai every half minute the way the Code page fills its sidebar, even with no claude.ai tab open. These addresses aren't a documented API; if one stops working, only open tabs are listed.
-- With desktop watching on, the app reads the windows of the Claude and Done apps (button names, titles, addresses) to tell its status.
+- With desktop watching on, the app reads the windows of the Claude and Done apps (button names, titles, addresses) to tell its status. While a session in VS Code or Cursor is marked unseen, it also reads the title of that editor's front window, to tell when you have opened the session's tab.
 
 ## Update and remove
 
@@ -76,6 +76,6 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 
 - Desktop app: chats are listed only once they have been open in a window (Code and Cowork sessions are listed from disk). Live status is seen only for the session open in each window, and depends on the app's current interface.
 - claude.ai: the Claude in Chrome side panel isn't covered. A chat that isn't open in a tab is opened in Chrome's last used profile, which may be signed in to another account.
-- A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab or desktop app window in front. For sessions in a terminal or an editor, Juggle can't tell that you were already looking.
+- A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab, its desktop app window or (with desktop watching on) its Claude tab in VS Code or Cursor in front. For sessions in a terminal, Juggle can't tell that you were already looking.
 
 MIT license.
