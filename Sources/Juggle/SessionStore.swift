@@ -106,6 +106,13 @@ struct Session: Identifiable, Equatable, Codable {
     /// Section the session is listed under, e.g. "Web · you@example.com".
     var groupLabel: String { account.isEmpty ? groupName : "\(groupName) · \(account)" }
 
+    /// The group in few words, for a row shown outside it (pinned, or in a pop-up): where it runs and the
+    /// last part of the account, which is what tells it from the others ("CLI · claude-work").
+    var originLabel: String {
+        let last = account.components(separatedBy: " · ").last ?? ""
+        return last.isEmpty ? groupName : "\(groupName) · \(last)"
+    }
+
     /// Where the session runs, from the app that launched the hook.
     var sourceLabel: String {
         if !sourceOverride.isEmpty { return sourceOverride }
@@ -302,13 +309,13 @@ final class SessionStore: ObservableObject {
         return result
     }
 
-    /// How many rows each group shows (none when folded), whatever is typed in the search box.
+    /// How many rows each group has room for (none when folded), whatever the search leaves of it.
     /// The pinned rows are not a group: see `pinnedCount`.
     var groupSizes: [Int] {
         var sizes: [Int] = []
         var last: String?
         for s in sessions where !s.pinned {
-            let rows = folded.contains(s.section) ? 0 : 1
+            let rows = isFolded(s.section) ? 0 : 1 // a search opens folded groups, and needs the room
             if s.section == last { sizes[sizes.count - 1] += rows } else { sizes.append(rows) }
             last = s.section
         }

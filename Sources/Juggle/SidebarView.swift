@@ -598,7 +598,8 @@ struct SessionRow: View {
                     StatusDot(status: session.status, size: Metrics.symbol)
                         .id(session.status) // restart the animation when the status changes
                     // A pinned session is away from its group, so its line says where it lives.
-                    SessionText(session: session, origin: session.pinned ? session.groupLabel : nil)
+                    SessionText(session: session, origin: session.pinned ? session.originLabel : nil)
+                        .help(session.pinned ? session.groupLabel : "")
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -696,8 +697,12 @@ struct SessionText: View {
 
     private func subtitle(at date: Date) -> String {
         var parts = [extra ?? session.status.label, session.elapsed(at: date)]
-        if let origin, !origin.isEmpty { parts.append(origin) }
-        if !session.project.isEmpty { parts.append(session.project) }
+        // Where it lives takes the project's place: both do not fit on the line.
+        if let origin, !origin.isEmpty {
+            parts.append(origin)
+        } else if !session.project.isEmpty {
+            parts.append(session.project)
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -803,7 +808,7 @@ struct ToastCard: View {
         HStack(spacing: Metrics.symbolGap) {
             StatusDot(status: session.status, size: Metrics.symbol)
                 .id(session.status)
-            SessionText(session: session, extra: item.text, origin: session.groupLabel)
+            SessionText(session: session, extra: item.text, origin: session.originLabel)
             Spacer(minLength: 0)
             Button { model.onClose?(item) } label: {
                 Image(systemName: "xmark")
