@@ -92,7 +92,7 @@ final class ReadmeShots: XCTestCase {
             VStack(alignment: .leading, spacing: 18) {
                 Image(nsImage: icon).resizable().frame(width: 132, height: 132).offset(x: -14)
                 Text("Juggle").font(.system(size: 88, weight: .bold)).foregroundColor(.white)
-                Text("Every Claude session you have open,\nin one widget on your Mac.")
+                Text("Every Claude, ChatGPT and Codex session\nyou have open, in one widget on your Mac.")
                     .font(.system(size: 30, weight: .medium)).foregroundColor(Theme.chipText).lineSpacing(4)
                 Text("Claude Code · Claude app · claude.ai · ChatGPT · Codex")
                     .font(.system(size: 20, weight: .medium)).foregroundColor(Theme.secondary)

@@ -7,9 +7,9 @@
 
 # Juggle
 
-**Every Claude session you have open, in one widget on your Mac.**
+**Every Claude, ChatGPT and Codex session you have open, in one widget on your Mac.**
 
-Claude Code in any terminal or editor, the Claude desktop app and claude.ai, plus ChatGPT and Codex:<br>
+Claude Code in any terminal or editor, the Claude desktop app and claude.ai; the ChatGPT app and Codex:<br>
 see which one needs you, which is working and which is done, and go to it in one click.<br>
 Keep it as a slim strip at the edge of your screen, or as a round button you put anywhere.
 
@@ -29,12 +29,12 @@ Keep it as a slim strip at the edge of your screen, or as a round button you put
 
 ## Why Juggle
 
-You start Claude in a terminal, ask the desktop app something, leave a claude.ai tab thinking, and an hour later you are clicking through windows looking for the one that has been waiting on you. Juggle keeps all of them in one place:
+You start Claude Code in a terminal, hand Codex another task, leave a claude.ai tab thinking and a ChatGPT chat answering, and an hour later you are clicking through windows looking for the one that has been waiting on you. Juggle keeps all of them in one place:
 
-- **One list for every place Claude runs.** Terminals and editors (iTerm, Terminal, Warp, Ghostty, Cursor, VS Code), every copy of the Claude desktop app, claude.ai in Chrome, and ChatGPT and Codex. Each session says where it lives and under which account, so work and personal sit side by side without mixing.
-- **It tells you when one needs you.** A violet question mark the moment Claude asks for approval or a choice, and a short notice beside the strip if the list is closed.
+- **One list for Claude, ChatGPT and Codex.** Claude Code in terminals and editors (iTerm, Terminal, Warp, Ghostty, Cursor, VS Code), every copy of the Claude desktop app, claude.ai in Chrome, the ChatGPT desktop app, and Codex, from the app or the `codex` command. Each session says where it lives and under which account, so work and personal sit side by side without mixing.
+- **It tells you when one needs you.** A violet question mark the moment Claude asks for approval or a choice, and a short notice beside the strip if the list is closed. ChatGPT and Codex sessions show when they are working and when they are done.
 - **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs and still has them. Close, archive or delete it and it goes.
-- **One click goes back.** To its tab in iTerm or Terminal, its editor, its desktop app window (in the copy signed in to the right account) or its claude.ai tab. A terminal session you closed is continued with `claude --resume`.
+- **One click goes back.** To its tab in iTerm or Terminal, its editor, its Claude app window (in the copy signed in to the right account), its claude.ai tab, or the chat or Codex session in the ChatGPT app. A terminal session you closed is continued with `claude --resume`.
 - **Two ways to keep it, both out of the way.** A strip one icon wide at either edge of the screen, where hovering slides the list out with every icon kept in its row. Or a round widget you drag anywhere, juggling one ball for each session at work, with a count of what changed since you looked; hover it and the list opens beside it.
 - **Nothing leaves your Mac.** No account, no server, no analytics: the app makes no connections of its own and listens only on `127.0.0.1`. [What it reads](#privacy).
 
@@ -100,7 +100,8 @@ All of it is in the [guide](docs/GUIDE.md).
 | claude.ai in Chrome | A small Chrome extension | 3 clicks |
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
-| ChatGPT desktop app and Codex (working / done): the last 24 hours while the app runs, and a Codex session while it works | The app's own records on your Mac (`~/.codex` and its log) | Automatic |
+| ChatGPT desktop app: chats of the last 24 hours while it runs (working / done) | The app's own records on your Mac (`~/.codex` and its log) | Automatic |
+| Codex, from the app or the `codex` command (working / done) | The session files Codex keeps on your Mac (`~/.codex/sessions`) | Automatic |
 
 Several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app are all found from what is running, whatever their folders are called. Sessions appear as soon as Juggle starts, with no message needed first; the [guide](docs/GUIDE.md#the-order-and-the-labels) says how the list is ordered and labelled.
 
