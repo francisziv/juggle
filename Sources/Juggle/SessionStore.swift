@@ -1050,7 +1050,7 @@ final class SessionStore: ObservableObject {
         }
         if s.kind == .web {
             if !s.url.isEmpty, focusChromeTab(url: s.url) { return }
-            // No tab shows it any more: open the chat again.
+            // No claude.ai tab is open: open it in a new one.
             run("/usr/bin/open", ["-b", "com.google.Chrome"] + (s.url.isEmpty ? [] : [s.url]))
             return
         }
@@ -1309,6 +1309,11 @@ final class SessionStore: ObservableObject {
             return false
         }
         let safe = url.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        // The part of claude.ai it belongs to: a Code session goes to a tab on Code, a chat to one on chats.
+        let area = url.hasPrefix("https://claude.ai/code/") ? "https://claude.ai/code" : "https://claude.ai/chat"
+        // 1. A tab that shows it: that tab comes forward.
+        // 2. Otherwise a claude.ai tab goes there, rather than a new tab every time: one in the same part of
+        //    claude.ai, else any; the window in front first (windows are in front-to-back order).
         let script = """
         tell application "Google Chrome"
             repeat with w in windows
@@ -1321,6 +1326,21 @@ final class SessionStore: ObservableObject {
                         activate
                         return "ok"
                     end if
+                end repeat
+            end repeat
+            repeat with wanted in {"\(area)", "https://claude.ai/"}
+                repeat with w in windows
+                    set i to 0
+                    repeat with t in tabs of w
+                        set i to i + 1
+                        if (URL of t) starts with (wanted as text) then
+                            set URL of t to "\(safe)"
+                            set active tab index of w to i
+                            set index of w to 1
+                            activate
+                            return "ok"
+                        end if
+                    end repeat
                 end repeat
             end repeat
         end tell
