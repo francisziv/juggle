@@ -463,19 +463,27 @@ private struct LogoFrame: View {
     }
 }
 
-/// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session in a ring
-/// of its two colours, and the count of sessions that changed unseen on its rim.
+/// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session, a violet ball
+/// resting at the bottom for each session that needs you (with the ring violet), and the count of sessions that
+/// changed unseen on its rim.
 private struct DemoButton: View {
     var time: Double?
     var body: some View {
         let sessions = ReadmeShots.sessions
         let mark: CGFloat = 42
-        ZStack {
+        let motion = WidgetMotion()
+        motion.update(sessions, now: 0, reduceMotion: false)
+        let frame = motion.frame(at: 0, markTime: 0)
+        return ZStack {
             Circle()
                 .strokeBorder(LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
                               lineWidth: JuggleMark.lineWidth(for: mark))
-                .opacity(0.42)
+                .opacity(frame.gradientRing)
+            Circle().strokeBorder(Theme.violet, lineWidth: JuggleMark.lineWidth(for: mark)).opacity(frame.violetRing)
             Mark(working: sessions.filter { $0.status == .thinking }.count, time: time).frame(width: mark, height: mark)
+            Canvas { context, _ in
+                for ball in frame.balls { WidgetFace.draw(ball, in: &context) }
+            }
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
         .overlay(alignment: .topTrailing) {
