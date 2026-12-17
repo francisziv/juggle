@@ -29,12 +29,17 @@ enum Theme {
     /// tint's hue and lets the brightness of what is behind it through, so over a white page tinted glass
     /// is pale. The dark comes from `glassDim`.
     static let glassTint = Color(hex: 0x130F22).opacity(0.65)
-    /// A veil of the night colour between the glass and Juggle's own drawing (Apple's dimming layer for
-    /// clear glass over bright content). It is a plain paint over the glass, so it darkens a white page
-    /// behind as much as a dark editor: Juggle looks the same, dark, over anything, and what is behind
-    /// still shows through, blurred, in what the veil lets pass. Thick enough that the lightest page
-    /// behind it keeps every `Ink` colour above 4.5:1.
-    static let glassDim = Color(hex: 0x130F22).opacity(0.80)
+    /// A veil of the night colour over the glass, under Juggle's own drawing (Apple's dimming layer for
+    /// clear glass over bright content). Glass takes its brightness from the windows behind Juggle, so a
+    /// white page would turn it pale; this veil is thick enough that a white page leaves it nearly as dark
+    /// as a dark editor does, and every `Ink` colour well above 4.5:1. A little of what is behind still
+    /// shows through, blurred.
+    static let glassDim = Color(hex: 0x130F22).opacity(0.85)
+    /// Light on the glass: a faint white that fades out down the top of a surface, over the veil. It is
+    /// what makes a dark surface read as glass, and it looks the same over anything behind.
+    static let glassSheen = LinearGradient(
+        stops: [.init(color: .white.opacity(0.09), location: 0), .init(color: .white.opacity(0), location: 0.45)],
+        startPoint: .top, endPoint: .bottom)
 
     /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
     /// that know it); before that, its surfaces are the solid `panel` colour.
@@ -48,12 +53,12 @@ enum Theme {
 
 extension View {
     /// Liquid Glass in Juggle's tint behind this view, where there is such a thing (see `Theme.glassAvailable`),
-    /// darkened by `Theme.glassDim` so it is dark over light windows too. Always in its dark appearance:
-    /// glass otherwise follows the Mac's light or dark mode.
+    /// darkened by `Theme.glassDim` so it is dark over light windows too, with `Theme.glassSheen`'s light on
+    /// it. Always in its dark appearance: glass otherwise follows the Mac's light or dark mode.
     @ViewBuilder func juggleGlass<S: Shape>(in shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            background(shape.fill(Theme.glassDim))
+            background(ZStack { shape.fill(Theme.glassDim); shape.fill(Theme.glassSheen) })
                 .glassEffect(.clear.tint(Theme.glassTint), in: shape)
                 .environment(\.colorScheme, .dark)
         } else {
