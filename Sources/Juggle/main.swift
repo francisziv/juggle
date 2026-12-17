@@ -15,7 +15,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkey: Hotkey!
     private var menuBar: MenuBarItem!
 
+    private var quitSource: DispatchSourceSignal?
+
+    func applicationWillTerminate(_ notification: Notification) { store?.saveNow() }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Asked to stop from outside (the installer does, to put a new version in place): quit the
+        // ordinary way, so the last changes are saved.
+        signal(SIGTERM, SIG_IGN)
+        let quit = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        quit.setEventHandler { NSApp.terminate(nil) }
+        quit.resume()
+        quitSource = quit
+
         store = SessionStore()
         panel = PanelController(store: store)
         menuBar = MenuBarItem(store: store, panel: panel)

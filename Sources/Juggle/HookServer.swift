@@ -51,10 +51,14 @@ final class HookServer {
                     let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                     headers[key] = value
                 }
-                let length = Int(headers["content-length"] ?? "") ?? 0
+                let length = max(0, Int(headers["content-length"] ?? "") ?? 0)
                 let body = Data(buf[headerEnd.upperBound...])
                 if body.count >= length {
-                    let ours = headers["x-juggle"] != nil && headerText.hasPrefix("POST ")
+                    // Only what was addressed to this Mac by number or as "localhost": a web page that
+                    // points a name of its own at 127.0.0.1 is not let in.
+                    let host = (headers["host"] ?? "127.0.0.1").lowercased()
+                    let local = ["127.0.0.1", "localhost"].contains { host == $0 || host.hasPrefix($0 + ":") }
+                    let ours = local && headers["x-juggle"] != nil && headerText.hasPrefix("POST ")
                     if ours { self.onEvent(Data(body.prefix(length)), headers) }
                     self.respond(on: connection, ok: ours)
                     return

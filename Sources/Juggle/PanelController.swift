@@ -98,7 +98,11 @@ final class ToastModel: ObservableObject {
     @Published var onRight = false
     /// The pop-ups are drawn beside the strip's icons (else as one stack next to the round button).
     @Published var beside = false
+    /// Drawn as Liquid Glass, like the rest of Juggle (see `PanelController.glass`).
+    @Published var glass = false
     var onHover: ((Bool) -> Void)?
+    /// The mouse came onto one pop-up beside the strip, or left it.
+    var onItemHover: ((ToastItem, Bool) -> Void)?
     var onOpen: ((ToastItem) -> Void)?
     var onClose: ((ToastItem) -> Void)?
 }
@@ -109,7 +113,7 @@ final class ToastModel: ObservableObject {
 /// when there's no room above). Button and list are separate windows, and the button's never changes
 /// size, so the button can't move when the list opens or closes.
 ///
-/// Side strip: the list itself, drawn narrow, at the screen's edge; under the mouse it grows to full
+/// Side strip: the list itself at the screen's edge, all but its column of icons out of sight; under the mouse it shows in full
 /// size. One window and one set of views, so the icons of the strip are the icons of the rows.
 ///
 /// What the two share is here once: where the widget was dropped, the open/closed state and its
@@ -127,6 +131,15 @@ final class PanelController: ObservableObject {
     private var listDragStart: (mouse: NSPoint, widget: NSPoint, list: NSPoint, anchor: NSPoint)?
     /// The widget is on the right half of the screen: the list lines up with its right edge.
     @Published private(set) var alignRight = true
+    /// Whether a row's pin and remove buttons may come up under the mouse. Not while the mouse is still
+    /// where the closed strip was, on the screen's right edge: it came there for a session's icon, and
+    /// a click must go to that session, not to a button the opening list put under it.
+    @Published private(set) var rowButtonsArmed = true
+    /// The session the "needs you" card under the sessions is for; nil when there is no card (see `fitList`).
+    @Published private(set) var waitingCard: String?
+    /// One of Juggle's menus is up: nothing opens or closes under it.
+    private var menuOpen = false
+    private var menuWatch: [NSObjectProtocol] = []
     /// Side strip mode: the whole list shows (else only its column of icons: the strip).
     @Published private(set) var stripOpen = false
     /// Only the list's column of icons shows.
@@ -135,7 +148,7 @@ final class PanelController: ObservableObject {
     private var pointerPoll: Timer?
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
-    @Published private(set) var dragging = false
+    private var dragging = false
     /// The list stays open for as long as the widget shows. Otherwise it opens under the mouse only.
     @Published var keepListOpen = UserDefaults.standard.bool(forKey: "keepListOpen") {
         didSet {
@@ -150,6 +163,14 @@ final class PanelController: ObservableObject {
             guard style != oldValue else { return }
             UserDefaults.standard.set(style.rawValue, forKey: "widgetStyle")
             styleChanged()
+        }
+    }
+    /// Juggle's surfaces are Liquid Glass (macOS 26 and later) instead of the solid panel colour.
+    @Published var glass = Theme.glassAvailable && UserDefaults.standard.bool(forKey: "glassSurface") {
+        didSet {
+            guard glass != oldValue else { return }
+            UserDefaults.standard.set(glass, forKey: "glassSurface")
+            toast.glass = glass
         }
     }
     /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
@@ -172,7 +193,7 @@ final class PanelController: ObservableObject {
     private var generation = 0
     private var overButton = false
     private var overList = false
-    /// Where the round button is on screen.
+    /// Where the round button is on screen; in side strip mode, where the closed strip is.
     private var circleRect = NSRect.zero
     private var dragOffset = CGPoint.zero
 
@@ -185,6 +206,11 @@ final class PanelController: ObservableObject {
     private var xFraction: CGFloat {
         get { (UserDefaults.standard.object(forKey: "xFraction") as? Double).map { CGFloat($0) } ?? 1 }
         set { UserDefaults.standard.set(Double(newValue), forKey: "xFraction") }
+    }
+    /// Side strip: where its top edge is, as a part of the screen's height (from the bottom).
+    private var stripTop: CGFloat? {
+        get { (UserDefaults.standard.object(forKey: "stripTop") as? Double).map { CGFloat($0) } }
+        set { UserDefaults.standard.set(newValue.map { Double($0) }, forKey: "stripTop") }
     }
     private var yFraction: CGFloat {
         get { (UserDefaults.standard.object(forKey: "yFraction") as? Double).map { CGFloat($0) } ?? 0.2 }
@@ -253,7 +279,31 @@ final class PanelController: ObservableObject {
         let toastHost = NSHostingView(rootView: ToastWindowView(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
+        toast.glass = glass
         toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }
+        // Beside the strip each pop-up stands alone: the one the mouse is on stays for as long as it is.
+        toast.onItemHover = { [weak self] item, inside in
+            guard let self, self.toast.items.contains(where: { $0.id == item.id }) else { return }
+            if inside { self.toastTimers.removeValue(forKey: item.id)?.cancel() } else { self.startToastTimer(item.id) }
+        }
+        let center = NotificationCenter.default
+        menuWatch = [
+            center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.menuOpen = true
+            },
+            center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.menuOpen = false
+                if self.style == .strip { self.pointerMoved() } else if !self.overButton, !self.overList { self.hoverChanged() }
+            },
+            // The search box gave the keyboard up (a click somewhere else): the list, which stayed open
+            // for it, may close now if the mouse is away.
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: listPanel, queue: .main) { [weak self] _ in
+                guard let self, self.expanded else { return }
+                if self.style == .strip { self.overList = NSMouseInRect(NSEvent.mouseLocation, self.listRect, false) }
+                self.hoverChanged()
+            },
+        ]
         toast.onClose = { [weak self] item in self?.dismissToast(item.id) }
         toast.onOpen = { [weak self] item in
             self?.dismissToast(item.id)
@@ -285,6 +335,9 @@ final class PanelController: ObservableObject {
         expanded = false
         overButton = false
         overList = false
+        rowButtonsArmed = true
+        dragging = false
+        listDragStart = nil
         hideToast()
         if !store.query.isEmpty { store.query = "" }
         panel.orderOut(nil)
@@ -303,7 +356,7 @@ final class PanelController: ObservableObject {
             listMounted = true
             listView.alphaValue = 1
         }
-        watchPointer(style == .strip)
+        watchPointer(style == .strip && widgetShown)
         toast.beside = style == .strip
         layout()
         if widgetShown {
@@ -331,16 +384,31 @@ final class PanelController: ObservableObject {
             widgetShown = shown
             UserDefaults.standard.set(!shown, forKey: "widgetHidden")
         }
+        watchPointer(style == .strip && shown)
         if shown {
             layout()
             widgetWindow.orderFrontRegardless()
             if keepListOpen { setExpanded(true) }
         } else {
+            dragging = false
+            listDragStart = nil
             setExpanded(false, animated: false)
             hideToast()
             panel.orderOut(nil)
             listPanel.orderOut(nil)
         }
+    }
+
+    /// Esc in the empty search box: the keyboard goes back to the app it came from, and the list closes
+    /// as soon as the mouse is off it.
+    func leaveSearch() {
+        if listPanel.isKeyWindow {
+            listPanel.makeFirstResponder(nil)
+            listPanel.orderOut(nil) // (a window that only gives up the keyboard keeps it: it has to go and come back)
+            listPanel.orderFrontRegardless()
+        }
+        if style == .strip { overList = NSMouseInRect(NSEvent.mouseLocation, listRect, false) }
+        hoverChanged()
     }
 
     // MARK: - Opening and closing the list
@@ -352,9 +420,10 @@ final class PanelController: ObservableObject {
             collapseWork = nil
             setExpanded(true)
         } else {
-            // While something is typed in the search box, the list stays open (Esc clears the search).
+            // While something is typed in the search box, the list stays open (Esc clears the search),
+            // and so it does while the box has the keyboard or one of Juggle's menus is up.
             // A close that is already on its way stays on its way.
-            guard store.query.isEmpty, collapseWork == nil else { return }
+            guard store.query.isEmpty, !menuOpen, !listPanel.isKeyWindow, collapseWork == nil else { return }
             // A short delay: time to cross from the button to the list, and no flicker at the edges.
             let work = DispatchWorkItem { [weak self] in
                 self?.collapseWork = nil
@@ -399,6 +468,10 @@ final class PanelController: ObservableObject {
     private func setStripOpen(_ open: Bool, animated: Bool) {
         if open {
             layout()
+            // On the right edge the list opens under a mouse that came for an icon, and puts the ends
+            // of its rows there: see `rowButtonsArmed`.
+            let armed = !alignRight || keepListOpen
+            if rowButtonsArmed != armed { rowButtonsArmed = armed }
         } else {
             if !store.query.isEmpty { store.query = "" }
             // The search box may hold the keyboard, and this window stays on screen: hand it back.
@@ -416,8 +489,16 @@ final class PanelController: ObservableObject {
     /// The strip has no window of its own to tell the mouse came or went, so it goes by where the mouse
     /// is: on the strip while closed, on the list while open.
     private func pointerMoved() {
-        guard style == .strip, widgetShown, !dragging else { return }
-        let inside = NSMouseInRect(NSEvent.mouseLocation, expanded ? listRect : circleRect, false)
+        guard style == .strip, widgetShown, !dragging, !menuOpen else { return }
+        if expanded, !rowButtonsArmed {
+            let mouse = NSEvent.mouseLocation
+            if NSMouseInRect(mouse, listRect, false), !NSMouseInRect(mouse, circleRect, false) { rowButtonsArmed = true }
+        }
+        // Out to the screen's edge: a pointer thrown against the edge is on the strip.
+        var zone = expanded ? listRect : circleRect
+        zone = NSRect(x: alignRight ? zone.minX : zone.minX - Metrics.edge, y: zone.minY,
+                      width: zone.width + Metrics.edge, height: zone.height)
+        let inside = NSMouseInRect(NSEvent.mouseLocation, zone, false)
         guard inside != overList || (inside && !expanded) else { return }
         overList = inside
         hoverChanged()
@@ -447,26 +528,29 @@ final class PanelController: ObservableObject {
     }
 
     /// The list on the screen's left or right edge (the nearer one to where it was dropped), at the
-    /// height it was dropped at; the strip is its column of icons, which is on the list's left: at the screen's right edge the closed list is drawn pushed over (see `SessionList`), so the column is at the edge.
+    /// height it was dropped at; the strip is
+    /// the list's left end, where its icons are. (At the screen's right edge the closed list is drawn pushed
+    /// over, see `SessionList`, so that end is at the edge.)
     private func layoutStrip(in visible: NSRect) {
         let inset = Metrics.edge
-        let rows = Metrics.rowsHeight(store.groupSizes, loose: store.looseCount)
-        let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
-            * (Metrics.cardTop + Metrics.card)
-        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
         let room = (visible.height - 2 * inset).rounded(.down)
-        let height = max(min(fixed + rows, Metrics.maxListHeight, room), fixed + Metrics.row)
-        // (With no card below them the rows own the bottom margin too: they run to the list's edge.)
-        let scroll = height - fixed + (cards == 0 ? Metrics.bottom : 0)
+        let (scroll, rest, card) = fitList(room: min(Metrics.maxListHeight, room))
+        let height = rest + scroll
         if scroll != scrollHeight { scrollHeight = scroll }
+        if card != waitingCard { waitingCard = card }
         let right = xFraction > 0.5
         if right != alignRight { alignRight = right }
-        let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + height / 2),
-                     visible.maxY - inset - height / 2)
+        // It hangs from its top edge and grows and shrinks at the bottom, so that a session coming or
+        // going moves no icon above it. (Until the strip has been dropped somewhere, its top is where
+        // it would be around the saved place of the round button, or in the screen's upper part.)
+        let saved = stripTop ?? (UserDefaults.standard.object(forKey: "yFraction") == nil
+            ? 0.8 : yFraction + height / 2 / max(visible.height, 1))
+        if stripTop == nil { stripTop = min(max(saved, 0), 1) }
+        let top = min(max(visible.minY + visible.height * saved, visible.minY + inset + height), visible.maxY - inset)
         listRect = NSRect(x: right ? visible.maxX - inset - Metrics.listWidth : visible.minX + inset,
-                          y: (cy - height / 2).rounded(), width: Metrics.listWidth, height: height)
+                          y: (top - height).rounded(), width: Metrics.listWidth, height: height)
         // The strip: the part of the list that holds the icons.
-        circleRect = NSRect(x: right ? listRect.maxX - Metrics.stripLead - Metrics.strip : listRect.minX + Metrics.stripLead,
+        circleRect = NSRect(x: right ? listRect.maxX - Metrics.strip : listRect.minX,
                             y: listRect.minY, width: Metrics.strip, height: height)
         let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
         if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
@@ -476,18 +560,44 @@ final class PanelController: ObservableObject {
     /// Where a session's icon is in the strip: how far below the list's top its middle lies.
     /// Nil when it has none in view (its group is folded, or it is further down than the list shows).
     private func stripSlot(of id: String) -> CGFloat? {
-        var y = Metrics.header + Metrics.search
-        let end = y + scrollHeight
-        for group in store.groups {
+        guard let top = rowTop(of: id), top + Metrics.row <= scrollHeight else { return nil }
+        return Metrics.header + Metrics.search + top + Metrics.row / 2
+    }
+
+    // MARK: - The list's size (both modes)
+
+    /// How far below the top of the sessions a session's row begins, with the list not searched and
+    /// scrolled to its top (as the closed strip always is). Nil for one in a folded group: it has no row.
+    private func rowTop(of id: String) -> CGFloat? {
+        var y: CGFloat = 0
+        for group in store.allGroups {
             y += group.headed ? Metrics.groupLabel : Metrics.pinnedTop
             if store.isFolded(group.label) { continue }
             for session in group.sessions {
-                if session.id == id { return y + Metrics.row <= end ? y + Metrics.row / 2 : nil }
+                if session.id == id { return y }
                 y += Metrics.row + Metrics.rowSpacing
             }
             y -= Metrics.rowSpacing
         }
         return nil
+    }
+
+    /// Sizes the list for the `room` it has: how tall its sessions' part is, how tall all the rest, and
+    /// which session the "needs you" card under the sessions is for, if any. Its height follows all the
+    /// sessions, not the search result, so it holds still while you type.
+    /// The card is for a waiting session whose own row is out of sight (further down than fits, or in a
+    /// folded group); one whose row shows says so itself.
+    private func fitList(room: CGFloat) -> (scroll: CGFloat, rest: CGFloat, card: String?) {
+        let sizes = store.groupSizes, loose = store.looseCount
+        var rest = Metrics.header + Metrics.search + Metrics.bottom
+        if store.desktopNeedsPermission { rest += Metrics.cardTop + Metrics.card }
+        var scroll = Metrics.sessionsHeight(sizes, loose: loose, room: room - rest)
+        let waiting = store.sessions.filter { $0.status == .waiting }.map { ($0.id, rowTop(of: $0.id)) }
+        func hidden(_ top: CGFloat?) -> Bool { top.map { $0 + Metrics.row > scroll } ?? true }
+        guard waiting.contains(where: { hidden($0.1) }) else { return (scroll, rest, nil) }
+        rest += Metrics.cardTop + Metrics.card
+        scroll = Metrics.sessionsHeight(sizes, loose: loose, room: room - rest)
+        return (scroll, rest, waiting.first { hidden($0.1) }?.0)
     }
 
     // MARK: - Round button mode: the list is a window of its own, next to the button
@@ -653,6 +763,7 @@ final class PanelController: ObservableObject {
             let visible = screen.visibleFrame
             xFraction = min(max((center.x - visible.minX) / max(visible.width, 1), 0), 1)
             yFraction = min(max((center.y - visible.minY) / max(visible.height, 1), 0), 1)
+            if style == .strip { stripTop = min(max((circleRect.maxY - visible.minY) / max(visible.height, 1), 0), 1) }
         }
         layout()
         if keepListOpen { setExpanded(true) }
@@ -692,21 +803,17 @@ final class PanelController: ObservableObject {
         guard expanded else { return }
 
         // The list: above the button when it fits there (or there's more room), else below.
-        // Its height follows all the sessions, not the search result, so it holds still while you type.
-        let rows = Metrics.rowsHeight(store.groupSizes, loose: store.looseCount)
-        let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
-            * (Metrics.cardTop + Metrics.card)
-        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
-        let wanted = min(fixed + rows, Metrics.maxListHeight)
+        let ideal = fitList(room: Metrics.maxListHeight)
+        let wanted = ideal.rest + ideal.scroll
         let spaceAbove = (visible.maxY - inset - circleRect.maxY - Metrics.gap).rounded(.down)
         let spaceBelow = (circleRect.minY - Metrics.gap - (visible.minY + inset)).rounded(.down)
         let above = spaceAbove >= wanted || spaceAbove >= spaceBelow
         if above != listAbove { listAbove = above }
         let right = cx > visible.midX
         if right != alignRight { alignRight = right }
-        let height = max(min(wanted, above ? spaceAbove : spaceBelow), fixed + Metrics.row)
-        // (With no card below them the rows own the bottom margin too: they run to the list's edge.)
-        let scroll = height - fixed + (cards == 0 ? Metrics.bottom : 0)
+        let (scroll, rest, card) = fitList(room: min(Metrics.maxListHeight, above ? spaceAbove : spaceBelow))
+        let height = rest + scroll
+        if card != waitingCard { waitingCard = card }
         if scroll != scrollHeight { scrollHeight = scroll }
 
         let x = right ? circleRect.maxX - Metrics.listWidth : circleRect.minX
@@ -733,10 +840,13 @@ final class PanelController: ObservableObject {
         toastGeneration += 1
         let item = ToastItem(session: session, text: text)
         // News about a session replaces what was showing about it.
-        let stale = toast.items.filter { $0.session.id == session.id }.map(\.id)
+        var stale = toast.items.filter { $0.session.id == session.id }.map(\.id)
         if style == .strip {
-            // Beside its session's icon (beside the mark, when the session has no icon in view).
-            toast.slots[item.id] = stripSlot(of: session.id) ?? Metrics.margin + Metrics.symbol / 2
+            // Beside its session's icon (beside the mark, when the session has no icon in view). What
+            // stood in that place makes way: two pop-ups cannot share it.
+            let slot = stripSlot(of: session.id) ?? Metrics.markSlot
+            stale += toast.items.filter { toast.slots[$0.id] == slot && !stale.contains($0.id) }.map(\.id)
+            toast.slots[item.id] = slot
         }
         stale.forEach { toastTimers.removeValue(forKey: $0)?.cancel() }
         layoutToasts(count: toast.items.count - stale.count + 1)
@@ -819,7 +929,7 @@ final class PanelController: ObservableObject {
             // One beside each session's icon (beside the mark, for a session without an icon in view).
             var slots = toast.slots // (one just being added has its place already, and keeps it)
             for item in toast.items {
-                slots[item.id] = stripSlot(of: item.session.id) ?? Metrics.margin + Metrics.symbol / 2
+                slots[item.id] = stripSlot(of: item.session.id) ?? Metrics.markSlot
             }
             if toast.slots != slots { toast.slots = slots }
             if toast.onRight == alignRight { toast.onRight = !alignRight }
@@ -863,10 +973,8 @@ final class PanelController: ObservableObject {
 enum Metrics {
     /// The round button.
     static let circle: CGFloat = 56
-    /// The side strip: the part of the list that holds its icons. How wide it is, and how far inside
-    /// the list's edge it begins (the icons sit in its middle).
-    static let strip: CGFloat = 44
-    static var stripLead: CGFloat { gutter + inner - (strip - symbol) / 2 }
+    /// The side strip: the list's left end, as far as its icons and their margin.
+    static let strip: CGFloat = symbol + 2 * margin
     /// A pop-up beside the strip, level with its session's icon.
     static let callout: CGFloat = 36
     /// Room around the button, inside its window, for the count that sits on its rim.
@@ -874,7 +982,7 @@ enum Metrics {
     /// Between the button and the list or pop-up.
     static let gap: CGFloat = 8
     /// Closest the widget gets to the screen's edge.
-    static let edge: CGFloat = 10
+    static let edge: CGFloat = 8
     static let listWidth: CGFloat = 360
     /// Room around the list, inside its window, for the list's shadow and its opening movement.
     static let shadowRoom: CGFloat = 30
@@ -883,22 +991,22 @@ enum Metrics {
     // edge, and what is inside them starts `inner` further in. So every symbol stands in one column
     // (from `margin`, `symbol` wide), every text starts on one line after it, and whatever is at the
     // right ends `margin` from the right edge. The top keeps the same distance as the sides.
-    static let gutter: CGFloat = 8
-    static let inner: CGFloat = 6
+    static let gutter: CGFloat = 6
+    static let inner: CGFloat = 8
     static let margin: CGFloat = gutter + inner
     /// The mark in the header, the status symbol of a row, the symbol of a card.
     static let symbol: CGFloat = 32
     static let symbolGap: CGFloat = 10
     /// Header: the margin above it, the mark, and the gap to the search box.
-    static let header: CGFloat = margin + symbol + 10
+    static let header: CGFloat = margin + symbol + 8
     static let searchField: CGFloat = 32
     /// The search box and the gap under it.
-    static let search: CGFloat = searchField + 6
+    static let search: CGFloat = searchField + 4
     static let groupLabel: CGFloat = 26
     static let row: CGFloat = 48
     static let rowSpacing: CGFloat = 2
     static let cardTop: CGFloat = 8
-    static let card: CGFloat = 52
+    static let card: CGFloat = 48
     static let bottom: CGFloat = gutter
     static let toast: CGFloat = 58
     /// Room around the pop-ups, inside their window, for their shadows.
@@ -907,6 +1015,34 @@ enum Metrics {
 
     /// Above the rows that have no group header (the pinned ones, or all of them in a list without groups).
     static let pinnedTop: CGFloat = 4
+    /// Where a pop-up beside the strip goes whose session has no icon in view: beside the mark (this far
+    /// below the strip's top).
+    static let markSlot: CGFloat = margin + symbol / 2
+
+    /// The height the list gives its sessions when it has `room` for them: all of them, or, when they
+    /// don't all fit, as many whole rows as do (never part of one), and at least one.
+    static func sessionsHeight(_ groups: [Int], loose: Int, room: CGFloat) -> CGFloat {
+        let all = rowsHeight(groups, loose: loose)
+        if all <= room { return all }
+        // Where each row ends (and each folded group's header, which stands alone).
+        var ends: [CGFloat] = []
+        var y: CGFloat = loose > 0 ? pinnedTop : 0
+        for i in 0..<loose {
+            y += row
+            ends.append(y)
+            if i < loose - 1 { y += rowSpacing }
+        }
+        for size in groups {
+            y += groupLabel
+            if size == 0 { ends.append(y) }
+            for i in 0..<size {
+                y += row
+                ends.append(y)
+                if i < size - 1 { y += rowSpacing }
+            }
+        }
+        return max(ends.last { $0 <= room } ?? row, row)
+    }
 
     /// Height of the sessions, given how many each group has and how many stand under no header.
     static func rowsHeight(_ groups: [Int], loose: Int = 0) -> CGFloat {

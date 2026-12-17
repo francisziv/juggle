@@ -71,7 +71,16 @@ struct Session: Identifiable, Equatable, Codable {
     /// Set when the user pinned the session. (Optional, so lists saved before pinning existed still load.)
     var pinnedFlag: Bool?
 
-    /// Pinned sessions are listed first, in a group of their own, and stay until unpinned.
+    /// Set when its last turn ended on an error. (Optional, for lists saved before this existed.)
+    var failedFlag: Bool?
+
+    /// The session stopped on an error (and has not run since): finished, but not well.
+    var failed: Bool {
+        get { failedFlag ?? false }
+        set { failedFlag = newValue ? true : nil }
+    }
+
+    /// Pinned sessions are listed first, above any group, and stay until unpinned.
     var pinned: Bool {
         get { pinnedFlag ?? false }
         set { pinnedFlag = newValue ? true : nil }
@@ -83,6 +92,14 @@ struct Session: Identifiable, Equatable, Codable {
     static let flatSection = "\u{1}all"
 
     var project: String { (cwd as NSString).lastPathComponent }
+
+    static let failedLabel = "Stopped on an error"
+
+    /// Its state in words ("Thinking", "Needs you", "Done"; "Stopped on an error").
+    var statusLabel: String { failed && status == .done ? Session.failedLabel : status.label }
+
+    /// The title as it is shown: without the backticks Claude puts round names in it.
+    var shownTitle: String { title.replacingOccurrences(of: "`", with: "") }
 
     var kind: SessionKind {
         if sourceOverride == "Chrome" { return .web }
@@ -143,9 +160,9 @@ struct Session: Identifiable, Equatable, Codable {
         let s = max(0, Int(now.timeIntervalSince(since)))
         let text: String
         if s < 60 { text = "now" }
-        else if s < 3600 { text = "\(s / 60) min" }
-        else if s < 48 * 3600 { text = "\(s / 3600) h" }
-        else { text = "\(s / 86400) d" }
+        else if s < 3600 { text = "\(s / 60)m" }
+        else if s < 48 * 3600 { text = "\(s / 3600)h" }
+        else { text = "\(s / 86400)d" }
         return status == .done && text != "now" ? text + " ago" : text
     }
 
@@ -316,7 +333,14 @@ final class SessionStore: ObservableObject {
     /// lives and its account.
     var groups: [SessionGroup] {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        let shown = words.isEmpty ? sessions : sessions.filter { $0.matches(words) }
+        return runs(of: words.isEmpty ? sessions : sessions.filter { $0.matches(words) })
+    }
+
+    /// All the sessions in their groups, whatever is being searched for: what the list's height and its
+    /// rows' places go by, so that they hold still while you type.
+    var allGroups: [SessionGroup] { runs(of: sessions) }
+
+    private func runs(of shown: [Session]) -> [SessionGroup] {
         var result: [SessionGroup] = []
         var current: [Session] = []
         for s in shown {
@@ -383,10 +407,19 @@ final class SessionStore: ObservableObject {
                     s.titleSource = .prompt
                 }
                 s.status = .thinking
+                s.failed = false
             }
             history.rescanSoon()
         case "PreToolUse", "PostToolUse":
-            update(id, payload: p, headers: headers, now: now) { s in s.status = .thinking }
+            // A working session reports every tool it uses. A report that changes nothing that shows is
+            // let pass, so the list is not sorted, drawn and saved again many times a second. (A session
+            // counts as stalled after minutes of silence, so its clock need not be exact.)
+            if let s = sessions.first(where: { $0.id == id }), s.status == .thinking, !s.failed,
+               now.timeIntervalSince(s.lastUpdate) < 20 { return }
+            update(id, payload: p, headers: headers, now: now) { s in
+                s.status = .thinking
+                s.failed = false
+            }
         case "Notification":
             let msg = (p.message ?? "").lowercased()
             // "Claude is waiting for your input" fires ~60s after a finished turn:
@@ -395,11 +428,17 @@ final class SessionStore: ObservableObject {
                sessions.first(where: { $0.id == id })?.status == .done { return }
             upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
         case "Stop":
-            update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            update(id, payload: p, headers: headers, now: now) { s in
+                s.status = .done
+                s.failed = false
+            }
             history.rescanSoon() // Claude may have just named or renamed the session
         case "StopFailure":
             // The turn ended on an error (for example the API refused the request).
-            update(id, payload: p, headers: headers, now: now, note: "Stopped on an error") { s in s.status = .done }
+            update(id, payload: p, headers: headers, now: now, note: Session.failedLabel) { s in
+                s.status = .done
+                s.failed = true
+            }
         case "SessionEnd":
             // Closed, but it stays listed until its 24 hours are over.
             update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
@@ -540,7 +579,9 @@ final class SessionStore: ObservableObject {
             if a.pinned != b.pinned { return a.pinned }
             if grouped {
                 if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
-                if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
+                let x = a.account.lowercased(), y = b.account.lowercased()
+                if x != y { return x < y }
+                if a.account != b.account { return a.account < b.account }
                 if a.groupName != b.groupName { return a.groupName < b.groupName }
             }
             if a.status.rank != b.status.rank { return a.status.rank < b.status.rank }
@@ -649,8 +690,6 @@ final class SessionStore: ObservableObject {
     func saveDesktopDebugSnapshot() { desktopWatcher?.saveDebugSnapshot() }
 
     func removeAll(where shouldRemove: (Session) -> Bool) { sessions.removeAll(where: shouldRemove) }
-
-    func accountLabel(forDataDir dir: String) -> String { accounts.byDataDir[dir] ?? "" }
 
     /// Status from a watcher inside this app (the Claude desktop app watcher).
     /// `seen`: that window is in front, so the user is looking at the session.
@@ -770,18 +809,22 @@ final class SessionStore: ObservableObject {
 
     private func scheduleSave() {
         guard saveWork == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.saveWork = nil
-            let saved = Saved(sessions: self.sessions, dismissed: self.dismissed)
-            guard let data = try? JSONEncoder().encode(saved) else { return }
-            let url = Self.stateURL
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
-        }
+        let work = DispatchWorkItem { [weak self] in self?.saveNow() }
         saveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
+
+    /// Writes the list to disk at once. (Changes are otherwise gathered for a second; on quitting there
+    /// is no second.)
+    func saveNow() {
+        saveWork?.cancel()
+        saveWork = nil
+        let saved = Saved(sessions: sessions, dismissed: dismissed)
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        let url = Self.stateURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     // MARK: - Jumping to a session
