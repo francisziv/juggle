@@ -12,6 +12,8 @@ final class ListKeyboard: ObservableObject {
     @Published private(set) var selected: String?
     /// A row to scroll into view (a new value each time, so the same row can be asked for twice).
     @Published private(set) var reveal: Reveal?
+    /// The pointer moved on a row while the list has the keyboard (a row it was already on says so too).
+    static let pointerMoved = PassthroughSubject<String, Never>()
 
     struct Reveal: Equatable {
         let id: String
@@ -35,10 +37,13 @@ final class ListKeyboard: ObservableObject {
     /// Where the pointer was when the keyboard last moved the selection (or the pointer did). A row
     /// coming under a pointer that has not moved since (the list scrolled, or rows moved) is not chosen.
     private var pointer: NSPoint?
-    private var hoverWatch: AnyCancellable?
+    private var hoverWatch: [AnyCancellable] = []
 
     init() {
-        hoverWatch = RowHover.shared.$id.sink { [weak self] id in self?.pointerOn(id) }
+        hoverWatch = [
+            RowHover.shared.$id.sink { [weak self] id in self?.pointerOn(id) },
+            Self.pointerMoved.sink { [weak self] id in self?.pointerOn(id) },
+        ]
     }
 
     /// The list took the keyboard: the selection starts on the first row that needs you.

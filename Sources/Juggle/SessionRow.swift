@@ -159,6 +159,11 @@ struct SessionRow: View, Equatable {
             pointerIn = inside
             if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
         }
+        // While the list has the keyboard, a pointer moving on this row takes the selection here, also
+        // when it was already on the row before the keyboard moved the selection away.
+        .onContinuousHover { phase in
+            if keyboard, !selected, case .active = phase { ListKeyboard.pointerMoved.send(session.id) }
+        }
         .pointer(.pointingHand, menu: true)
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }

@@ -51,13 +51,19 @@ final class QuietNotice {
         panel.contentView = host
     }
 
+    /// What the pill needs (its window leaves its own size alone: see `sizingOptions`).
+    static func measure(_ host: NSHostingView<QuietPill>) -> NSSize {
+        let fitting = NSHostingController(rootView: host.rootView).sizeThatFits(in: NSSize(width: 600, height: 200))
+        return NSSize(width: ceil(fitting.width), height: ceil(fitting.height))
+    }
+
     /// Shows `text` with one end at `edge` (its right end when `onLeft`, so it grows away from the
     /// widget), its middle at the height `middle`, all in screen points.
     func show(_ text: String, edge: CGFloat, middle: CGFloat, onLeft: Bool) {
         generation += 1
         let current = generation
         host.rootView = QuietPill(text: text)
-        let pill = host.fittingSize
+        let pill = Self.measure(host)
         let size = NSSize(width: pill.width + 2 * Self.room, height: QuietPill.height + 2 * Self.room)
         let x = onLeft ? edge - pill.width - Self.room : edge - Self.room
         panel.setFrame(NSRect(x: x.rounded(), y: (middle - size.height / 2).rounded(), width: size.width, height: size.height),

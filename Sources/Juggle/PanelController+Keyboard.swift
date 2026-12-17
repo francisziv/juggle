@@ -75,7 +75,7 @@ extension PanelController {
     }
 
     /// The list's search box: the one text field in it that can be typed in.
-    private static func searchField(in view: NSView) -> NSTextField? {
+    static func searchField(in view: NSView) -> NSTextField? {
         for sub in view.subviews {
             if let field = sub as? NSTextField, field.isEditable { return field }
             if let found = searchField(in: sub) { return found }
