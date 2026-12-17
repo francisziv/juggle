@@ -12,7 +12,7 @@ You are installing a macOS app (no Dock icon, just a small widget at the edge of
 Clone to a permanent place (the Chrome extension is loaded from this folder, so it must not move):
 
 ```bash
-git clone https://github.com/francisziv/juggle ~/juggle
+git clone https://github.com/juggle-team/juggle ~/juggle
 ```
 
 If `~/juggle` already exists, run `git pull` in it instead.

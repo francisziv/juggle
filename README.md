@@ -14,8 +14,8 @@ see which one needs you, which is working and which is done, and go to it in one
 Keep it as a slim strip at the edge of your screen, or as a round button you put anywhere.
 
 [![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-1f1a33?logo=apple&logoColor=white)](#install)
-[![MIT license](https://img.shields.io/github/license/francisziv/juggle?color=7c5cff)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/francisziv/juggle?color=d97757)](https://github.com/francisziv/juggle/commits/main)
+[![MIT license](https://img.shields.io/github/license/juggle-team/juggle?color=7c5cff)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/juggle-team/juggle?color=d97757)](https://github.com/juggle-team/juggle/commits/main)
 
 [Install](#install) · [What it follows](#what-it-follows) · [Privacy](#privacy) · [Guide](docs/GUIDE.md)
 
@@ -46,12 +46,12 @@ Needs macOS 13 or later, the Xcode command line tools (`xcode-select --install`)
 
 **With Claude Code:** paste this into a Claude Code session, and it installs everything and tells you what to click:
 
-> Install https://github.com/francisziv/juggle by following its AGENTS.md
+> Install https://github.com/juggle-team/juggle by following its AGENTS.md
 
 **By hand:**
 
 ```bash
-git clone https://github.com/francisziv/juggle ~/juggle
+git clone https://github.com/juggle-team/juggle ~/juggle
 cd ~/juggle
 bash install.sh                 # builds the app, adds the Claude Code hooks, starts the widget
 bash scripts/setup-chrome.sh    # optional: claude.ai in Chrome
@@ -122,7 +122,7 @@ Everything stays on your Mac. The app makes no network connections of its own, o
 
 ## Status
 
-Juggle is new (first released in December 2026) and changing fast. Part of it reads other apps' internal files and windows (the Claude desktop app, claude.ai's pages, ChatGPT), so an update to one of those can break that part until Juggle catches up; the rest keeps working. Bugs and ideas: [issues](https://github.com/francisziv/juggle/issues).
+Juggle is new (first released in December 2026) and changing fast. Part of it reads other apps' internal files and windows (the Claude desktop app, claude.ai's pages, ChatGPT), so an update to one of those can break that part until Juggle catches up; the rest keeps working. Bugs and ideas: [issues](https://github.com/juggle-team/juggle/issues).
 
 <details>
 <summary><b>Known limits</b></summary>
@@ -161,7 +161,7 @@ Juggle is supported by:
 <p align="center">
   <a href="https://github.com/doneumark"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/doneumark-dark.png"><img src="docs/images/contributors/doneumark-light.png" width="150" alt="Don Neumark (@doneumark)"></picture></a>
   <a href="https://github.com/francisziv"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/francisziv-dark.png"><img src="docs/images/contributors/francisziv-light.png" width="150" alt="Ziv Francis (@francisziv)"></picture></a>
-  <a href="https://github.com/francisziv/juggle/graphs/contributors"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/more-dark.png"><img src="docs/images/contributors/more-light.png" width="150" alt="Two more contributors"></picture></a>
+  <a href="https://github.com/juggle-team/juggle/graphs/contributors"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/more-dark.png"><img src="docs/images/contributors/more-light.png" width="150" alt="Two more contributors"></picture></a>
 </p>
 
 ## License

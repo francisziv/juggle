@@ -11,10 +11,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The jobs run on GitHub's Intel Macs: its Apple-silicon ones (macos-latest) were so short of capacity
+# that jobs waited 15 minutes and were dropped unrun. Juggle builds the same on both.
 jobs:
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: brew install swiftlint shellcheck
@@ -22,7 +24,7 @@ jobs:
 
   types:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,14 +34,14 @@ jobs:
 
   unit:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/check.sh unit
 
   e2e:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/check.sh e2e
@@ -48,7 +50,7 @@ jobs:
   app:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [lint, types, unit, e2e]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/bundle.sh dist/Juggle.app
