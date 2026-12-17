@@ -454,6 +454,9 @@ final class SessionStore: ObservableObject {
             } else {
                 close(id, at: now)
             }
+        case "ExternalClosed":
+            // The last Chrome tab showing a claude.ai chat was closed: the same as above, for a chat.
+            ended(id, at: now)
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
             let status: SessionStatus
@@ -717,22 +720,21 @@ final class SessionStore: ObservableObject {
     private func watchExits() {
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
         let now = Date()
-        for id in running.subtracting(live) {
-            guard let s = sessions.first(where: { $0.id == id }) else { continue }
-            if s.pinned {
-                // A pinned one stays, finished (quietly: it was closed, it didn't finish a task).
-                if s.status != .done, let i = sessions.firstIndex(where: { $0.id == id }) {
-                    var list = sessions
-                    list[i].status = .done
-                    list[i].since = now
-                    sessions = sorted(list)
-                    scheduleSave()
-                }
-            } else {
-                close(id, at: now)
-            }
-        }
+        for id in running.subtracting(live) { ended(id, at: now) }
         running = live
+    }
+
+    /// A session whose tab or process is gone: it leaves the list (see `close`). A pinned one stays,
+    /// finished, and quietly: it was closed, it didn't finish a task.
+    private func ended(_ id: String, at now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        guard sessions[i].pinned else { return close(id, at: now) }
+        guard sessions[i].status != .done else { return }
+        var list = sessions
+        list[i].status = .done
+        list[i].since = now
+        sessions = sorted(list)
+        scheduleSave()
     }
 
     /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
