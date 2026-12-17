@@ -7,14 +7,18 @@ struct QuietPill: View {
     let text: String
 
     var body: some View {
+        Self.label(text).modifier(Surface(shape: Capsule(), shadow: (0.3, 8, 3)))
+    }
+
+    /// The pill without its surface (the pictures draw the glass themselves).
+    static func label(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 12, weight: .medium))
             .ink(.quiet)
             .lineLimit(1)
             .padding(.horizontal, 14)
-            .frame(height: Self.height)
+            .frame(height: height)
             .fixedSize()
-            .modifier(Surface(shape: Capsule(), shadow: (0.3, 8, 3)))
     }
 
     static let height: CGFloat = 32
