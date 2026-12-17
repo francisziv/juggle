@@ -85,7 +85,7 @@ final class WidgetMotion: ObservableObject {
         let status = Dictionary(sessions.map { ($0.id, $0.status) }, uniquingKeysWith: { a, _ in a })
         let wasJuggling = juggling
         juggling = sessions.filter { $0.status == .thinking }.map(\.id)
-        assignColours(active: juggling + waiting.map(\.id))
+        assignColours(working: juggling, waiting: waiting.map(\.id))
 
         // Balls whose session no longer needs you leave their slot (the others close the gap).
         var kept: [Resting] = []
@@ -254,13 +254,27 @@ final class WidgetMotion: ObservableObject {
         return .fall(from: RestingSlots.point(angle: 270), radius: RestingSlots.ball / 2)
     }
 
-    /// Each active session keeps its colour; a new one gets the first colour no other active session has.
-    private func assignColours(active: [String]) {
-        let ids = Set(active)
+    /// Each active session keeps its colour; a new one gets the first colour no other active session has. Colours
+    /// stay distinct among the balls on the knot (up to 8): a resting ball is violet, so a working session may take
+    /// its colour, and if the two ever juggle together the later one gets another.
+    private func assignColours(working: [String], waiting: [String]) {
+        let ids = Set(working + waiting)
         palette = palette.filter { ids.contains($0.key) }
-        for id in active where palette[id] == nil {
+        var taken = Set<Int>()
+        for id in working {
+            if let colour = palette[id], !taken.contains(colour) { taken.insert(colour) } else { palette[id] = nil }
+        }
+        let resting = Set(waiting.compactMap { palette[$0] })
+        let all = 0..<JuggleMark.colours
+        for id in working where palette[id] == nil {
+            let colour = all.first { !taken.contains($0) && !resting.contains($0) }
+                ?? all.first { !taken.contains($0) } ?? taken.count % JuggleMark.colours
+            palette[id] = colour
+            taken.insert(colour)
+        }
+        for id in waiting where palette[id] == nil {
             let used = Set(palette.values)
-            palette[id] = (0..<JuggleMark.colours).first { !used.contains($0) } ?? palette.count % JuggleMark.colours
+            palette[id] = all.first { !used.contains($0) } ?? all.first { !taken.contains($0) } ?? 0
         }
     }
 

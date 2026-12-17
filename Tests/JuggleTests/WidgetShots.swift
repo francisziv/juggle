@@ -89,6 +89,20 @@ final class WidgetShots: XCTestCase {
         }
     }
 
+    /// The live view (its timeline paused, nothing moving), beside the same state drawn from one frame.
+    @MainActor func testLiveView() throws {
+        let motion = WidgetMotion()
+        motion.update(Self.waiting(2), now: Date().timeIntervalSinceReferenceDate, reduceMotion: false)
+        let live = ZStack {
+            Circle().fill(Theme.glassDim)
+            Circle().fill(Theme.glassSheen)
+            WidgetFace(motion: motion)
+        }
+        .frame(width: Metrics.circle, height: Metrics.circle)
+        try save(Sheet { HStack(spacing: 20) { live.scaleEffect(4).frame(width: 288, height: 288); Self.still(0, 2).scaled(4) } },
+                 "widget-live-view.png")
+    }
+
     @MainActor func testReduceMotion() throws {
         let motion = WidgetMotion()
         motion.update(Self.working(3), now: 0, reduceMotion: true)

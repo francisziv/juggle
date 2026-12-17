@@ -72,6 +72,19 @@ final class WidgetMotionTests: XCTestCase {
         XCTAssertEqual(motion.frame(at: 5, markTime: 0).juggling, [0, 2, 1])
     }
 
+    func testEightBallsOnTheKnotNeverShareAColour() {
+        let eight = (0..<8).map { s("w\($0)", .thinking) }
+        let motion = widget(eight)
+        motion.update(Array(eight.prefix(7)) + [s("w7", .waiting, since: 1)], now: 1, reduceMotion: false)
+        motion.update(Array(eight.prefix(7)) + [s("w7", .waiting, since: 1), s("w8", .thinking)], now: 2, reduceMotion: false)
+        let juggling = motion.frame(at: 3, markTime: 0).juggling
+        XCTAssertEqual(juggling.count, 8)
+        XCTAssertEqual(Set(juggling).count, 8)
+        // The resting one goes back up: the eight on the knot still differ.
+        motion.update(Array(eight.prefix(7)) + [s("w8", .thinking), s("w7", .thinking, since: 30)], now: 30, reduceMotion: false)
+        XCTAssertEqual(Set(motion.frame(at: 31, markTime: 0).juggling).count, 8)
+    }
+
     func testAtMostEightJuggle() {
         let motion = widget((0..<11).map { s("w\($0)", .thinking) })
         XCTAssertEqual(motion.frame(at: 1, markTime: 0).juggling.count, 8)
