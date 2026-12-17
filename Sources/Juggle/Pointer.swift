@@ -1,0 +1,101 @@
+import AppKit
+import SwiftUI
+
+/// The mouse pointer over Juggle says what the thing under it does: a hand on what opens something, an
+/// open hand on what moves Juggle (closed while it moves), the text beam on the search box, the menu
+/// pointer while ⌃ is held over something a ⌃-click opens a menu on, and the Dock's "poof" once a pop-up
+/// is swiped far enough to go away when let go.
+///
+/// macOS leaves the pointer to the app in front, and Juggle is never in front while you point at it (its
+/// windows don't take the keyboard from what you work in). So it asks once to set the pointer from
+/// behind, and sets it itself as the mouse moves.
+enum Pointer {
+    /// What the mouse is over: which area (see `pointer(_:menu:)`), its pointer, and whether a ⌃-click
+    /// opens a menu there.
+    private static var over: (area: UUID, cursor: NSCursor, menu: Bool)?
+    /// Something is being dragged: its pointer stays, whatever the mouse passes over.
+    private static var held: NSCursor?
+    private static var watch: [Any] = []
+
+    static func start() {
+        let connection = cgsDefaultConnection()
+        _ = cgsSetConnectionProperty(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        // ⌃ pressed or let go without the mouse moving.
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: { _ in modifiersChanged() }) {
+            watch.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { modifiersChanged(); return $0 }) {
+            watch.append(local)
+        }
+    }
+
+    static func entered(_ area: UUID, _ cursor: NSCursor, menu: Bool) {
+        over = (area, cursor, menu)
+        show()
+    }
+
+    static func left(_ area: UUID) {
+        // (The area the mouse went on to may have said so first.)
+        guard over?.area == area else { return }
+        over = nil
+        if held == nil { NSCursor.arrow.set() }
+    }
+
+    /// A drag begins, or its pointer changes while it goes on.
+    static func hold(_ cursor: NSCursor) {
+        held = cursor
+        cursor.set()
+    }
+
+    static func letGo() {
+        held = nil
+        if over != nil { show() } else { NSCursor.arrow.set() }
+    }
+
+    private static func modifiersChanged() {
+        guard over != nil, held == nil else { return }
+        // (A view that went away under the mouse, as the list closed, never heard that it left.)
+        let mouse = NSEvent.mouseLocation
+        guard NSApp.windows.contains(where: { $0.isVisible && $0.frame.contains(mouse) }) else {
+            over = nil
+            return
+        }
+        show()
+    }
+
+    private static func show() {
+        if let held { return held.set() }
+        guard let over else { return }
+        let menu = over.menu && NSEvent.modifierFlags.contains(.control)
+        (menu ? NSCursor.contextualMenu : over.cursor).set()
+    }
+}
+
+// The window server's own switch for "this app may set the pointer while it is not in front".
+@_silgen_name("_CGSDefaultConnection")
+private func cgsDefaultConnection() -> Int32
+@_silgen_name("CGSSetConnectionProperty")
+private func cgsSetConnectionProperty(_ connection: Int32, _ target: Int32, _ key: CFString, _ value: CFTypeRef) -> Int32
+
+private struct PointerArea: ViewModifier {
+    let cursor: NSCursor
+    let menu: Bool
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content.onContinuousHover { phase in
+            switch phase {
+            case .active: Pointer.entered(id, cursor, menu: menu)
+            case .ended: Pointer.left(id)
+            }
+        }
+    }
+}
+
+extension View {
+    /// The pointer over this view. `menu`: a ⌃-click opens a menu here, so holding ⌃ shows the menu pointer.
+    /// (One area per spot: inside a row, its buttons take the row's pointer rather than one of their own.)
+    func pointer(_ cursor: NSCursor, menu: Bool = false) -> some View {
+        modifier(PointerArea(cursor: cursor, menu: menu))
+    }
+}

@@ -261,10 +261,17 @@ struct WidgetButton: View {
             }
         }
         .contentShape(Circle())
+        .pointer(.openHand, menu: true)
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                .onChanged { _ in controller.dragChanged() }
-                .onEnded { _ in controller.dragEnded() }
+                .onChanged { _ in
+                    Pointer.hold(.closedHand)
+                    controller.dragChanged()
+                }
+                .onEnded { _ in
+                    controller.dragEnded()
+                    Pointer.letGo()
+                }
                 .exclusively(before: TapGesture().onEnded { controller.toggle() })
         )
         // (The ring starts to pulse when a session comes to need you, not only if one did at launch.)
@@ -469,6 +476,7 @@ struct SessionList: View {
         .frame(height: Metrics.header, alignment: .top)
         // The whole header is the handle the open list is moved by; the grip says so.
         .overlay(DragHandle(onDrag: { controller.listDragChanged() }, onEnd: { controller.listDragEnded() })
+            .pointer(.openHand, menu: true)
             .help("Drag to move Juggle"))
     }
 }
@@ -509,7 +517,10 @@ struct DragHandle: NSViewRepresentable {
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { moved = false }
+        override func mouseDown(with event: NSEvent) {
+            moved = false
+            Pointer.hold(.closedHand) // (the hand closes as it takes hold, as in any Mac app)
+        }
         override func mouseDragged(with event: NSEvent) {
             moved = true
             onDrag?()
@@ -517,8 +528,8 @@ struct DragHandle: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             if moved { onEnd?() }
             moved = false
+            Pointer.letGo()
         }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     }
 }
 
@@ -604,6 +615,7 @@ struct GroupHeader: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .pointer(.pointingHand, menu: true)
         .help(folded ? "Show these sessions" : "Fold this group")
     }
 
@@ -883,6 +895,7 @@ struct SearchBox: View {
                         .accessibilityHidden(true)
                 }
                 .besideIcons()
+                .pointer(.iBeam, menu: true)
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -892,6 +905,7 @@ struct SearchBox: View {
                 .buttonStyle(.plain)
                 .frame(width: 12) // (ends on the list's margin, like the rows' buttons)
                 .contentShape(Rectangle().inset(by: -8))
+                .pointer(.pointingHand)
                 .help("Clear search")
                 .accessibilityLabel("Clear search")
             }
@@ -1164,6 +1178,7 @@ struct SessionRow: View, Equatable {
             pointerIn = inside
             if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
         }
+        .pointer(.pointingHand, menu: true)
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }
 
@@ -1412,6 +1427,7 @@ struct Callout: View {
             model.onItemHover?(item, $0)
         }
         .onTapGesture { model.onOpen?(item) }
+        .pointer(.pointingHand)
         .help("Go to this session")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -1518,13 +1534,18 @@ struct ToastCard: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { model.onOpen?(item) }
+        .pointer(.pointingHand)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.onOpen?(item) }
         .gesture(
             DragGesture(minimumDistance: 8)
-                .onChanged { drag = max(0, $0.translation.width) }
+                .onChanged {
+                    drag = max(0, $0.translation.width)
+                    Pointer.hold($0.translation.width > 70 ? .disappearingItem : .closedHand)
+                }
                 .onEnded { value in
+                    Pointer.letGo()
                     if value.translation.width > 70 {
                         model.onClose?(item)
                     } else {
@@ -1577,6 +1598,7 @@ struct WaitingCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointer(.pointingHand, menu: true)
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
@@ -1619,6 +1641,7 @@ struct PermissionCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointer(.pointingHand, menu: true)
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)

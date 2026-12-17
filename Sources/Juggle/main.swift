@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { store?.saveNow() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Pointer.start()
         // Asked to stop from outside (the installer does, to put a new version in place): quit the
         // ordinary way, so the last changes are saved.
         signal(SIGTERM, SIG_IGN)
