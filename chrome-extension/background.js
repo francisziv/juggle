@@ -1,4 +1,5 @@
-// Forwards each claude.ai or chatgpt.com tab's status to the Juggle app on this Mac (local only).
+// Forwards what each claude.ai tab reports to the Juggle app on this Mac (local only), and lists the
+// account's Claude Code sessions on the web (claude.ai/code) with their state, even with no tab open.
 const APP_URL = "http://127.0.0.1:47823/event";
 
 async function post(body) {
@@ -13,28 +14,191 @@ async function post(body) {
   }
 }
 
-const sessionId = (tabId) => `chrome-${tabId}`;
+// Which chat each tab shows, kept in session storage: Chrome stops this script when it is idle, and
+// a tab closed after that must still be known.
+async function tabChats() {
+  return (await chrome.storage.session.get("tabChats")).tabChats || {};
+}
+
+async function rememberTab(tabId, chat) {
+  const map = await tabChats();
+  if (map[tabId] === chat) return;
+  map[tabId] = chat;
+  await chrome.storage.session.set({ tabChats: map });
+}
+
+// A closed tab: its chat leaves Juggle's list, unless another tab still shows it.
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const map = await tabChats();
+  const chat = map[tabId];
+  if (!chat) return;
+  delete map[tabId];
+  await chrome.storage.session.set({ tabChats: map });
+  if (Object.values(map).includes(chat)) return;
+  post({ session_id: `web-${chat}`, hook_event_name: "ExternalClosed", source: "Chrome" });
+});
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (msg?.type !== "status" || !sender.tab) return;
-  post({
-    session_id: sessionId(sender.tab.id),
-    hook_event_name: "ExternalStatus",
-    source: "Chrome",
-    status: msg.status,
-    title: msg.title,
-    url: msg.url,
-  });
-});
-
-// Tab closed → remove it from the panel.
-chrome.tabs.onRemoved.addListener((tabId) => {
-  post({ session_id: sessionId(tabId), hook_event_name: "SessionEnd" });
-});
-
-// Tab left claude.ai / chatgpt.com → remove it too.
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url && !/^https:\/\/(claude\.ai|chatgpt\.com)\//.test(changeInfo.url)) {
-    post({ session_id: sessionId(tabId), hook_event_name: "SessionEnd" });
+  if (!sender.tab) return;
+  if (msg?.account) codeAccount = msg.account;
+  if (msg?.type === "poll") {
+    // A claude.ai tab came to the front: its Code session counts as seen now, not in half a minute.
+    pollSoon();
+    return;
+  }
+  if (msg?.type === "status" && msg.id) {
+    rememberTab(sender.tab.id, msg.id);
+    // One row per chat (not per tab): it stays listed when the tab moves on to another chat, and leaves
+    // when the last tab showing it is closed.
+    post({
+      session_id: `web-${msg.id}`,
+      hook_event_name: "ExternalStatus",
+      source: "Chrome",
+      status: msg.status,
+      title: msg.title,
+      url: msg.url,
+      account: msg.account,
+      visible: msg.visible,
+    });
+  } else if (msg?.type === "list") {
+    // The account's chats of the last 24 hours.
+    post({
+      hook_event_name: "ExternalList",
+      source: "Chrome",
+      account: msg.account,
+      sessions: msg.sessions,
+    });
   }
 });
+
+// Tabs that were already open when the extension was installed or reloaded don't have its script yet:
+// add it, so their chats show up without reloading each tab.
+chrome.runtime.onInstalled.addListener(async () => {
+  const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+  for (const tab of tabs) {
+    chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+  }
+});
+
+// ---- Claude Code on the web ----
+// Read from claude.ai the way its Code page fills its own sidebar. This address isn't a documented API:
+// if it stops working, these sessions are simply not listed.
+
+const CODE_RECENT_MS = 24 * 3600 * 1000;
+let codeAccount = "";
+let polling = false;
+let lastPoll = 0;
+
+// Between the half-minute rounds, ask again only when it matters (a claude.ai tab came to the front),
+// and not more than every few seconds.
+function pollSoon() {
+  if (Date.now() - lastPoll > 5000) pollCode();
+}
+
+async function claudeTabInFront() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return !!(tab && tab.url && tab.url.startsWith("https://claude.ai/"));
+  } catch (e) {
+    return false;
+  }
+}
+
+async function claudeJSON(path, headers = {}) {
+  const response = await fetch(`https://claude.ai${path}`, { credentials: "include", headers: { accept: "application/json", ...headers } });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json();
+}
+
+// The Code session the tab in front shows, when Chrome is the app in front: the user is looking at it.
+async function seenSession() {
+  try {
+    const win = await chrome.windows.getLastFocused({ populate: true });
+    if (!win || !win.focused) return null;
+    const tab = (win.tabs || []).find((t) => t.active);
+    const m = tab && tab.url && tab.url.match(/^https:\/\/claude\.ai\/code\/(session_[0-9A-Za-z]+)/);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function pollCode() {
+  if (polling) return;
+  polling = true;
+  lastPoll = Date.now();
+  try {
+    const answer = await claudeJSON("/v1/code/sessions?statuses=active&statuses=paused&statuses=failed&limit=50",
+      { "anthropic-version": "2023-06-01" });
+    if (!codeAccount) {
+      try {
+        const me = await claudeJSON("/api/account");
+        codeAccount = me.email_address || (me.account && me.account.email_address) || "";
+      } catch (e) { /* the account stays unnamed until a claude.ai tab names it */ }
+    }
+    const since = Date.now() - CODE_RECENT_MS;
+    const sessions = (answer.data || [])
+      .map((s) => ({ s, at: s.last_event_at || s.updated_at || s.created_at }))
+      .filter(({ s, at }) => s && typeof s.id === "string" && s.id.startsWith("cse_") && at && Date.parse(at) > since)
+      .map(({ s, at }) => ({
+        // Its page is claude.ai/code/session_…, the same id with another prefix.
+        id: s.id.replace(/^cse_/, "session_"),
+        title: s.title || "",
+        status: s.status === "failed" ? "failed" : s.status_bucket || "completed",
+        updated_at: at,
+      }));
+    await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(),
+      extension_version: chrome.runtime.getManifest().version, sessions });
+  } catch (e) {
+    // Signed out of claude.ai, or the address changed: nothing to list.
+  } finally {
+    polling = false;
+  }
+}
+
+// ---- Keeping up with its own files ----
+// The extension is loaded unpacked from the Juggle folder, and Chrome keeps running the files it was
+// loaded with until it is reloaded. So when the folder's files change (an update), it reloads itself:
+// what runs is always what is on disk, within a minute.
+
+const OWN_FILES = ["manifest.json", "background.js", "content.js"];
+
+async function ownFiles() {
+  const texts = await Promise.all(OWN_FILES.map((f) =>
+    fetch(chrome.runtime.getURL(f), { cache: "no-store" }).then((r) => r.text())));
+  return texts.join("\u0000");
+}
+
+// What it was loaded with, noted when it is installed or reloaded (Chrome stops this script when it is
+// idle, so it is kept in storage rather than in a variable).
+async function noteOwnFiles() {
+  try {
+    await chrome.storage.local.set({ loadedFiles: await ownFiles(), loadedAt: Date.now() });
+  } catch (e) { /* checked again next round */ }
+}
+
+async function reloadIfUpdated() {
+  try {
+    const { loadedFiles, loadedAt } = await chrome.storage.local.get(["loadedFiles", "loadedAt"]);
+    if (!loadedFiles) return noteOwnFiles();
+    // (Not twice in a minute, whatever happens.)
+    if (Date.now() - (loadedAt || 0) < 60 * 1000) return;
+    if ((await ownFiles()) !== loadedFiles) {
+      await chrome.storage.local.set({ loadedAt: Date.now() });
+      chrome.runtime.reload();
+    }
+  } catch (e) { /* the files can't be read: keep running */ }
+}
+
+chrome.runtime.onInstalled.addListener(noteOwnFiles);
+
+chrome.alarms.create("code", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== "code") return;
+  reloadIfUpdated();
+  pollSoon();
+});
+chrome.runtime.onStartup.addListener(pollSoon);
+chrome.windows.onFocusChanged.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
+chrome.tabs.onActivated.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
+pollSoon();

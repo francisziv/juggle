@@ -16,5 +16,5 @@ In the Chrome page that just opened:
 Then reload any claude.ai tabs that were already open.
 
 Extension folder: $DIR
-(After updating this repo, click the reload arrow on the extension's card.)
+(After an update it reloads itself within a minute: nothing to do.)
 MSG
