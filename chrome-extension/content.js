@@ -1,9 +1,12 @@
-// Runs inside claude.ai tabs. Watches the page and reports this tab's status:
+// Runs inside claude.ai and chatgpt.com tabs. Watches the page and reports this tab's status:
 // "thinking" while Claude is answering, "waiting" when Claude asks for approval, "done" when it finished.
 // It reports only after Claude has worked in this tab at least once, so idle claude.ai tabs stay out of the panel.
 
 // The page's buttons and labels, as claude.ai shows them today. If claude.ai changes, these are the lines to update.
-const STOP_BUTTON = 'button[aria-label*="Stop" i]';
+const IS_CHATGPT = location.hostname === "chatgpt.com";
+const STOP_BUTTON = IS_CHATGPT
+  ? 'button[data-testid="stop-button"], button[aria-label^="Stop" i]'
+  : 'button[aria-label*="Stop" i]';
 const APPROVAL_TEXT = /^(allow once|always allow|allow for this chat|allow|approve|deny)$/i;
 
 let seenWork = false;
@@ -30,6 +33,7 @@ function detectStatus() {
 }
 
 function chatTitle() {
+  if (IS_CHATGPT) return document.title.replace(/^ChatGPT\s*[-–|]\s*|\s*[-–|]\s*ChatGPT$/i, "").trim() || "ChatGPT chat";
   return document.title.replace(/\s*[-–|]\s*Claude\s*$/i, "").trim() || "Claude chat";
 }
 

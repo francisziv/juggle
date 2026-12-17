@@ -1,4 +1,4 @@
-// Forwards each claude.ai tab's status to the Juggle app on this Mac (local only).
+// Forwards each claude.ai or chatgpt.com tab's status to the Juggle app on this Mac (local only).
 const APP_URL = "http://127.0.0.1:47823/event";
 
 async function post(body) {
@@ -32,9 +32,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   post({ session_id: sessionId(tabId), hook_event_name: "SessionEnd" });
 });
 
-// Tab left claude.ai → remove it too.
+// Tab left claude.ai / chatgpt.com → remove it too.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url && !changeInfo.url.startsWith("https://claude.ai/")) {
+  if (changeInfo.url && !/^https:\/\/(claude\.ai|chatgpt\.com)\//.test(changeInfo.url)) {
     post({ session_id: sessionId(tabId), hook_event_name: "SessionEnd" });
   }
 });

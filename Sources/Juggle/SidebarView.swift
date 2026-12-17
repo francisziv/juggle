@@ -41,6 +41,7 @@ struct SidebarView: View {
                 .opacity(expanded ? 1 : 0)
                 .animation(.easeOut(duration: 0.2), value: expanded)
 
+            ScrollView(.vertical, showsIndicators: false) { // scrolls only when the list is taller than the screen
             VStack(spacing: Metrics.rowSpacing) {
                 if store.sessions.isEmpty {
                     Text("No live sessions right now")
@@ -66,6 +67,8 @@ struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 8)
+            }
+            .layoutPriority(1)
 
             if let waiting = store.firstWaiting {
                 WaitingCard(session: waiting, count: store.waitingCount) {
@@ -217,7 +220,7 @@ struct SessionRow: View {
                                 .background(RoundedRectangle(cornerRadius: 6)
                                     .fill(session.status == .waiting ? Color.white.opacity(0.14) : Theme.chip))
                             TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                                Text("\(session.status.label) · \(session.elapsed(at: ctx.date))")
+                                Text(session.note ?? "\(session.status.label) · \(session.elapsed(at: ctx.date))")
                                     .font(.system(size: 11))
                                     .foregroundColor(statusColor)
                                     .lineLimit(1)

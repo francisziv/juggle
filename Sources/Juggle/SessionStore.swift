@@ -33,6 +33,7 @@ struct Session: Identifiable, Equatable {
     /// Set for sessions reported by the Chrome extension: the chat's URL and where it runs.
     var url: String = ""
     var sourceOverride: String = ""
+    var note: String? // shown instead of the status and time
     var status: SessionStatus
     var since: Date
     var lastUpdate: Date
@@ -95,13 +96,23 @@ struct HookPayload: Decodable {
 
 final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [Session] = [] {
-        didSet { onChange?() }
+        didSet {
+            onChange?()
+            scheduleSave()
+        }
     }
     var onChange: (() -> Void)?
 
     private var cleanupTimer: Timer?
     private let titler = Titler()
     private var desktopWatcher: DesktopWatcher?
+    private var chatGPTWatcher: ChatGPTWatcher?
+    private var doneWatcher: DoneWatcher?
+    private var dismissed: [String: Date] = [:]
+    private var saveWork: DispatchWorkItem?
+
+    /// How long a finished session stays in the list.
+    private static let keepDone: TimeInterval = 24 * 3600
 
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
     @Published private(set) var desktopNeedsPermission = false {
@@ -113,10 +124,12 @@ final class SessionStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(watchDesktop, forKey: "watchDesktop")
             desktopWatcher?.setEnabled(watchDesktop)
+            doneWatcher?.setEnabled(watchDesktop)
         }
     }
 
     init() {
+        restore()
         cleanupTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             self?.removeStale()
         }
@@ -125,6 +138,121 @@ final class SessionStore: ObservableObject {
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
         }
         if watchDesktop { desktopWatcher?.setEnabled(true) }
+        doneWatcher = DoneWatcher { [weak self] in self?.applyDone($0) }
+        doneWatcher?.setEnabled(watchDesktop)
+        chatGPTWatcher = ChatGPTWatcher(maxAge: Self.keepDone) { [weak self] in self?.applyChatGPT($0) }
+        chatGPTWatcher?.start()
+    }
+
+    // MARK: - Keeping the list across restarts
+
+    private func restore() {
+        let saved = History.load()
+        dismissed = saved.dismissed
+        var list = saved.sessions.map { r -> Session in
+            // Something that ran a moment ago most likely still does (Juggle was only restarted): don't call it done.
+            let fresh = Date().timeIntervalSince(r.lastUpdate) < 1800
+            let status = SessionStatus(rawValue: r.status) ?? .done
+            return Session(id: r.id, title: r.title, cwd: r.cwd, appBundle: r.appBundle, termProgram: r.termProgram,
+                    entrypoint: r.entrypoint, url: r.url, sourceOverride: r.source,
+                    status: status == .thinking && !fresh ? .done : status, since: r.since, lastUpdate: r.lastUpdate)
+        }
+        let known = Set(list.map(\.id))
+        list += History.recentClaudeSessions(since: Date().addingTimeInterval(-Self.keepDone))
+            .filter { !known.contains($0.id) && !isDismissed($0.id, at: $0.since) }
+        sessions = list
+        removeStale()
+        sortSessions()
+    }
+
+    /// Writes the list at most once every 2 seconds. Rows that their own watcher finds again are left out.
+    private func scheduleSave() {
+        guard saveWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.saveWork = nil
+            let oldest = Date().addingTimeInterval(-24 * 3600)
+            self.dismissed = self.dismissed.filter { $0.value > oldest }
+            let rows = self.sessions
+                .filter { s in !["chrome-", "desktop-", ChatGPTWatcher.idPrefix, DoneWatcher.idPrefix].contains { s.id.hasPrefix($0) } }
+                .map { History.Row(id: $0.id, title: $0.title, cwd: $0.cwd, appBundle: $0.appBundle,
+                                   termProgram: $0.termProgram, entrypoint: $0.entrypoint, url: $0.url,
+                                   source: $0.sourceOverride, status: $0.status.rawValue,
+                                   since: $0.since, lastUpdate: $0.lastUpdate) }
+            History.save(.init(sessions: rows, dismissed: self.dismissed))
+        }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func isDismissed(_ id: String, at activity: Date) -> Bool {
+        dismissed[id].map { $0 >= activity } ?? false
+    }
+
+    // MARK: - ChatGPT
+
+    private func applyChatGPT(_ items: [ChatGPTWatcher.Item]) {
+        let now = Date()
+        var list = sessions
+        let ids = Set(items.map(\.id))
+        list.removeAll { $0.id.hasPrefix(ChatGPTWatcher.idPrefix) && !ids.contains($0.id) }
+
+        for item in items {
+            let chatID = String(item.id.dropFirst(ChatGPTWatcher.idPrefix.count))
+            // Open in Chrome too: that row is live and knows its tab, so keep only that one.
+            if list.contains(where: { $0.id.hasPrefix("chrome-") && $0.url.hasSuffix("/" + chatID) }) {
+                list.removeAll { $0.id == item.id }
+                continue
+            }
+            let status: SessionStatus = item.thinking ? .thinking : .done
+            let title = item.title.isEmpty ? "ChatGPT chat" : item.title
+            if let i = list.firstIndex(where: { $0.id == item.id }) {
+                var s = list[i]
+                s.title = title
+                if s.status != status {
+                    s.status = status
+                    s.since = now
+                    s.lastUpdate = now
+                } else if !item.thinking, item.lastActivity > s.since {
+                    s.since = item.lastActivity
+                    s.lastUpdate = item.lastActivity
+                }
+                list[i] = s
+            } else if item.thinking || !isDismissed(item.id, at: item.lastActivity) {
+                let since = item.thinking ? now : item.lastActivity
+                list.append(Session(id: item.id, title: title, cwd: "", appBundle: ChatGPTWatcher.bundleID,
+                                    termProgram: "", url: item.url, sourceOverride: item.source,
+                                    status: status, since: since, lastUpdate: since))
+            }
+        }
+        list.sort(by: Self.inOrder)
+        if list != sessions { sessions = list } // no change → no redraw
+    }
+
+    // MARK: - Done
+
+    private func applyDone(_ items: [DoneWatcher.Item]) {
+        let now = Date()
+        var list = sessions
+        let ids = Set(items.map(\.id))
+        list.removeAll { $0.id.hasPrefix(DoneWatcher.idPrefix) && !ids.contains($0.id) }
+        for item in items {
+            if let i = list.firstIndex(where: { $0.id == item.id }) {
+                guard list[i].status != item.status else { continue }
+                list[i].status = item.status
+                list[i].since = now
+                list[i].lastUpdate = now
+                list[i].note = nil
+            } else if item.status != .done || dismissed[item.id] == nil {
+                // Not working when first seen: nobody knows since when, so it is "Idle", below the rest.
+                let idle = item.status == .done
+                list.append(Session(id: item.id, title: item.title, cwd: "", appBundle: DoneWatcher.bundleID,
+                                    termProgram: "", url: "", sourceOverride: "Done", note: idle ? "Idle" : nil,
+                                    status: item.status, since: idle ? .distantPast : now, lastUpdate: now))
+            }
+        }
+        list.sort(by: Self.inOrder)
+        if list != sessions { sessions = list }
     }
 
     var firstWaiting: Session? { sessions.first { $0.status == .waiting } }
@@ -166,7 +294,12 @@ final class SessionStore: ObservableObject {
         case "Stop":
             update(p.sessionId, now: now) { s in s.status = .done }
         case "SessionEnd":
-            sessions.removeAll { $0.id == p.sessionId }
+            // The Claude desktop app closes idle sessions' processes; you can still open those, so they stay as "Done".
+            if sessions.first(where: { $0.id == p.sessionId })?.entrypoint == "claude-desktop" {
+                update(p.sessionId, now: now) { s in s.status = .done }
+            } else {
+                sessions.removeAll { $0.id == p.sessionId }
+            }
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
             let status: SessionStatus
@@ -178,7 +311,7 @@ final class SessionStore: ObservableObject {
             upsert(p, headers: headers, now: now) { s in
                 s.status = status
                 if let t = p.title, !t.isEmpty { s.title = t }
-                if let u = p.url, u.hasPrefix("https://claude.ai/") { s.url = u }
+                if let u = p.url, u.hasPrefix("https://claude.ai/") || u.hasPrefix("https://chatgpt.com/") { s.url = u }
                 s.sourceOverride = "Chrome"
             }
         default:
@@ -226,9 +359,11 @@ final class SessionStore: ObservableObject {
     }
 
     private func sortSessions() {
-        sessions.sort { a, b in
-            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.since > b.since
-        }
+        sessions.sort(by: Self.inOrder)
+    }
+
+    private static func inOrder(_ a: Session, _ b: Session) -> Bool {
+        a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.since > b.since
     }
 
     /// Ask Claude for an overall title after the 1st message, then refresh it every 4 messages
@@ -252,9 +387,16 @@ final class SessionStore: ObservableObject {
 
     // MARK: - Actions
 
-    func clearDone() { sessions.removeAll { $0.status == .done } }
+    func clearDone() {
+        let finished = sessions.filter { $0.status == .done && !$0.id.hasPrefix(DoneWatcher.idPrefix) } // Done's agents stay
+        for s in finished { dismissed[s.id] = Date() }
+        sessions.removeAll { s in finished.contains { $0.id == s.id } }
+    }
 
-    func remove(_ id: String) { sessions.removeAll { $0.id == id } }
+    func remove(_ id: String) {
+        dismissed[id] = Date()
+        sessions.removeAll { $0.id == id }
+    }
 
     func requestDesktopPermission() { desktopWatcher?.requestPermission() }
 
@@ -284,13 +426,22 @@ final class SessionStore: ObservableObject {
     private func removeStale() {
         let now = Date()
         sessions.removeAll { s in
+            if s.id.hasPrefix(DoneWatcher.idPrefix) { return false } // listed for as long as Done lists them
             let age = now.timeIntervalSince(s.lastUpdate)
-            return (s.status == .done && age > 6 * 3600) || age > 12 * 3600
+            return age > Self.keepDone
         }
     }
 
     /// Bring the session's window to the front.
     func jump(to s: Session) {
+        if s.id.hasPrefix(ChatGPTWatcher.idPrefix) {
+            openChatGPT(s.url)
+            return
+        }
+        if s.id.hasPrefix(DoneWatcher.idPrefix) {
+            doneWatcher?.focus(sessionID: s.id)
+            return
+        }
         if s.url.hasPrefix("claude://") {
             // In the Claude desktop app: bring forward the window showing it (right copy of the app, right
             // account); if that window moved on and there's a single copy, its link reopens it.
@@ -323,6 +474,22 @@ final class SessionStore: ObservableObject {
         if !s.appBundle.isEmpty,
            let app = NSRunningApplication.runningApplications(withBundleIdentifier: s.appBundle).first {
             app.activate(options: [.activateAllWindows])
+        }
+    }
+
+    /// Opens a chat in the ChatGPT app. Its chatgpt.com links go to the right chat but leave the window where it is,
+    /// so codex://launch, which only brings the window forward, goes first.
+    private func openChatGPT(_ url: String) {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: ChatGPTWatcher.bundleID).first
+        // By path: another copy (an installer disk image, for example) can have the same bundle id.
+        let target = app?.bundleURL.map { ["-a", $0.path] } ?? ["-b", ChatGPTWatcher.bundleID]
+        guard url.hasPrefix("https://") else { // a local Codex session: its own link does both
+            run("/usr/bin/open", target + [url])
+            return
+        }
+        run("/usr/bin/open", target + ["codex://launch"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.run("/usr/bin/open", target + [url])
         }
     }
 

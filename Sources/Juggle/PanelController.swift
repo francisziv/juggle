@@ -168,10 +168,11 @@ final class PanelController: ObservableObject {
         // Same panel, same height: only its left edge moves. Collapsed shows the 62px strip of
         // status circles; expanded slides the full panel into view. Always flush to the right edge.
         let width = expanded ? Metrics.expandedWidth : Metrics.collapsedWidth
-        let height = Metrics.height(
+        let fullHeight = Metrics.height(
             rows: store.sessions.count,
             cards: (store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0)
         )
+        let height = min(fullHeight, visible.height - 16)
         let centerY = visible.minY + visible.height * yFraction
         let y = min(max(centerY - height / 2, visible.minY), visible.maxY - height)
         let frame = NSRect(

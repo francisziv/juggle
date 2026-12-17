@@ -10,7 +10,10 @@ Unofficial community project, not affiliated with Anthropic.
 | --- | --- | --- |
 | Claude Code in Cursor, VS Code or a terminal | Claude Code hooks | Automatic |
 | claude.ai in Chrome | Small Chrome extension | 3 clicks |
+| ChatGPT desktop app and Codex (thinking / done only) | Reads the app's local records (`~/.codex` and its log) | Automatic |
+| chatgpt.com in Chrome | Same Chrome extension | 3 clicks |
 | Claude desktop app (chats and Code sessions, including cloud) | macOS Accessibility (beta) | 1 switch |
+| Done desktop app (every agent in its side list) | Same Accessibility switch (beta) | 1 switch |
 
 ## Install
 
@@ -42,7 +45,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 ## Privacy
 
-Everything stays on your Mac. The app only listens on `127.0.0.1`. Session titles are written by Claude Haiku through your own `claude` CLI, from the first lines of your prompts. With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status.
+Everything stays on your Mac. The app only listens on `127.0.0.1`. Session titles are written by Claude Haiku through your own `claude` CLI, from the first lines of your prompts. With desktop watching on, the app reads the windows of the Claude and Done apps (button names, titles, addresses) to tell its status.
 
 ## Update and remove
 
