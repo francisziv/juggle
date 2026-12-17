@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 
 enum Theme {
+    /// What Juggle's surfaces are made of where there is no Liquid Glass (see `glassAvailable`); also the
+    /// dark of what is cut out of, or written on, a bright colour.
     static let panel = Color(hex: 0x17141F)
     /// The plate under a hovered row, the search box, a card, a chip. A veil of light and not a paint, so
-    /// that it lifts off whatever is behind it: the panel's own colour, or glass over any window.
+    /// that it lifts off whatever is behind it: glass over any window, or the panel's own colour.
     static let raised = Color(hex: 0xB9A8FF).opacity(0.10)
     static let card = Color(hex: 0xB9A8FF).opacity(0.09)
     static let ring = Color(hex: 0x3A3350)
@@ -22,17 +24,18 @@ enum Theme {
     static let claudeText = Color(hex: 0xE8916F)
     /// A finished session's title once you have seen it: a step back from white.
     static let settled = Color(hex: 0xE6E1F2)
-    /// What Liquid Glass is tinted with: the panel's colour with its violet brought out, and strong
-    /// enough that the grey second lines stay readable (above 4.5:1) with a white page behind the glass.
-    static let glassTint = Color(hex: 0x1B1530).opacity(0.85)
+    /// What Liquid Glass is tinted with: the panel's night colour, a shade more violet, and thin enough
+    /// that what is behind the glass still colours it (see `Ink` for the text on it).
+    static let glassTint = Color(hex: 0x130F22).opacity(0.65)
 
-    /// Liquid Glass exists from macOS 26 on (and for a build made with tools that know it).
-    static var glassAvailable: Bool {
+    /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
+    /// that know it); before that, its surfaces are the solid `panel` colour.
+    static let glassAvailable: Bool = {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) { return true }
         #endif
         return false
-    }
+    }()
 }
 
 extension View {
@@ -50,15 +53,9 @@ extension View {
     }
 }
 
-private struct GlassSurfaceKey: EnvironmentKey { static let defaultValue = false }
 private struct StripClosedKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
-    /// Juggle's surfaces are Liquid Glass (else the solid panel colour).
-    var glassSurface: Bool {
-        get { self[GlassSurfaceKey.self] }
-        set { self[GlassSurfaceKey.self] = newValue }
-    }
     /// The list is closed to a strip: only its icons show.
     var stripClosed: Bool {
         get { self[StripClosedKey.self] }
@@ -66,22 +63,37 @@ extension EnvironmentValues {
     }
 }
 
-/// What a Juggle surface (the list, a pop-up) is made of: the solid panel colour with a hairline round
-/// it and a shadow under it, or Liquid Glass tinted with that colour. `alert` outlines it in violet.
+/// What a Juggle surface (the list, a pop-up) is made of: Liquid Glass in Juggle's tint with a lit rim
+/// and a shadow round it; where there is no Liquid Glass, the solid panel colour with a hairline round it
+/// and a shadow under it. `alert` outlines it in violet.
 struct Surface<S: InsettableShape>: ViewModifier {
-    @Environment(\.glassSurface) private var glass
     let shape: S
     var outline: Color = Theme.ring
     var alert = false
     var shadow: (opacity: Double, radius: CGFloat, y: CGFloat) = (0.32, 9, 4)
 
+    private static var rim: LinearGradient {
+        LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)], startPoint: .top, endPoint: .bottom)
+    }
+
     func body(content: Content) -> some View {
-        if glass, Theme.glassAvailable {
+        if Theme.glassAvailable {
             content
                 .clipShape(shape)
                 .juggleGlass(in: shape)
+                // The glass's edge: a rim that catches the light from above.
+                .overlay(shape.strokeBorder(Self.rim, lineWidth: 1).opacity(alert ? 0 : 1))
                 .overlay(shape.strokeBorder(Theme.violet, lineWidth: 1.5).opacity(alert ? 1 : 0))
-                .background(shape.fill(Theme.violet.opacity(0.001)).shadow(color: Theme.violet.opacity(alert ? 0.45 : 0), radius: 10))
+                // The shadows of the shape with the shape itself cut out, so nothing dark is behind the glass.
+                .background(
+                    ZStack {
+                        shape.fill(Color.black)
+                            .shadow(color: Theme.violet.opacity(alert ? 0.45 : 0), radius: 10)
+                            .shadow(color: .black.opacity(shadow.opacity * 0.75), radius: shadow.radius, x: 0, y: shadow.y)
+                        shape.fill(Color.black).blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                )
         } else {
             content
                 .background(Theme.panel)
@@ -100,6 +112,27 @@ struct Surface<S: InsettableShape>: ViewModifier {
 extension View {
     /// For what stands beside the list's icons: out of sight while the list is closed to a strip.
     func besideIcons() -> some View { modifier(BesideIcons()) }
+    func ink(_ ink: Ink) -> some View { foregroundColor(ink.colour) }
+}
+
+/// The colours of small text that are lighter on Liquid Glass than on the solid panel: a bright page
+/// behind the glass lifts it, and each of these stays above 4.5:1 on it even with a blank white page there.
+enum Ink {
+    /// Second lines and quiet symbols.
+    case quiet
+    /// "Thinking", and what else is said in Claude's orange.
+    case working
+    /// "Needs you".
+    case needsYou
+
+    var colour: Color {
+        let onGlass = Theme.glassAvailable
+        switch self {
+        case .quiet: return onGlass ? Color(hex: 0xD4CEE8) : Theme.secondary
+        case .working: return onGlass ? Color(hex: 0xF6BDA8) : Theme.claudeText
+        case .needsYou: return onGlass ? Color(hex: 0xDCD3FF) : Theme.violetText
+        }
+    }
 }
 
 private struct BesideIcons: ViewModifier {
@@ -128,7 +161,6 @@ struct ListWindowView: View {
         ZStack {
             if controller.listMounted { SessionList(store: store, controller: controller) }
         }
-        .environment(\.glassSurface, controller.glass)
         .padding(Metrics.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -201,7 +233,7 @@ struct WidgetButton: View {
     }
 
     @ViewBuilder private var disc: some View {
-        if controller.glass, Theme.glassAvailable {
+        if Theme.glassAvailable {
             Color.clear.juggleGlass(in: Circle())
         } else {
             // A touch lighter at the top, so it reads as a lit surface and not a flat hole.
@@ -239,7 +271,6 @@ struct WidgetMenu: View {
         Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
         Toggle("Keep the list open", isOn: $controller.keepListOpen)
         Toggle("Group by account", isOn: $store.grouped)
-        if Theme.glassAvailable { Toggle("Liquid Glass", isOn: $controller.glass) }
         Button(controller.style == .strip ? "Show as a round button" : "Show as a side strip") {
             controller.style = controller.style == .strip ? .button : .strip
         }
@@ -285,7 +316,7 @@ struct SessionList: View {
                             Text(store.query.isEmpty ? "No sessions in the last 24 hours" : "No results found")
                                 .font(.system(size: 12))
                         }
-                        .foregroundColor(Theme.secondary)
+                        .ink(.quiet)
                         .frame(maxWidth: .infinity, minHeight: controller.scrollHeight, maxHeight: controller.scrollHeight)
                     }
                     ForEach(groups) { group in
@@ -364,7 +395,7 @@ struct SessionList: View {
             if store.unseenCount > 0 {
                 Text("\(store.unseenCount) unseen")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Theme.claudeText)
+                    .ink(.working)
                     .padding(.horizontal, 8)
                     .frame(height: 20)
                     .background(Capsule().fill(Theme.claude.opacity(0.16)))
@@ -391,7 +422,7 @@ struct Grip: View {
                 }
             }
         }
-        .foregroundColor(Theme.secondary)
+        .ink(.quiet)
         .frame(width: 20, height: Metrics.symbol, alignment: .trailing) // (its dots end on the list's margin)
     }
 }
@@ -492,10 +523,10 @@ struct GroupHeader: View {
                         chip("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", text: .white, fill: Theme.violet)
                     }
                     if group.thinking > 0 {
-                        chip("\(group.thinking) working", text: Theme.claudeText, fill: Theme.raised)
+                        chip("\(group.thinking) working", text: Ink.working.colour, fill: Theme.raised)
                     }
                     if group.unseen > 0 {
-                        chip("\(group.unseen) unseen", text: Theme.claudeText, fill: Theme.claude.opacity(0.16))
+                        chip("\(group.unseen) unseen", text: Ink.working.colour, fill: Theme.claude.opacity(0.16))
                     }
                     chip("\(group.sessions.count)", text: Theme.chipText, fill: Theme.raised)
                 }
@@ -513,7 +544,7 @@ struct GroupHeader: View {
 
     @ViewBuilder private var stripSign: some View {
         if folded {
-            let colour = group.waiting > 0 ? Theme.violetLight : group.thinking > 0 || group.unseen > 0 ? Theme.claude : Theme.secondary
+            let colour = group.waiting > 0 ? Theme.violetLight : group.thinking > 0 || group.unseen > 0 ? Theme.claude : Ink.quiet.colour
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { _ in Circle().fill(colour).frame(width: 3, height: 3) }
             }
@@ -680,11 +711,12 @@ struct ScrollWatcher: NSViewRepresentable {
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
                 clip.animator().setBoundsOrigin(.zero)
             }
-            // Whatever became of the movement (none runs while the display sleeps), the closed strip is
-            // at its top once the closing is over.
+            // Whatever became of the movement (none runs while the display sleeps, and one that ran can
+            // leave the content a fraction of a point to the side), the closed strip is exactly at its
+            // top once the closing is over.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.atTop else { return }
-                if clip.bounds.origin.y != 0 { clip.setBoundsOrigin(.zero) }
+                if clip.bounds.origin != .zero { clip.setBoundsOrigin(.zero) }
                 scroll.reflectScrolledClipView(clip)
             }
         }
@@ -754,7 +786,7 @@ struct SearchBox: View {
         HStack(spacing: Metrics.symbolGap) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundColor(Theme.secondary)
+                .ink(.quiet)
                 .opacity(bare ? 0.75 : 1) // (closed, it is a sign, not a button: quieter than the sessions)
                 .frame(width: Metrics.symbol)
             TextField("", text: $query)
@@ -768,7 +800,7 @@ struct SearchBox: View {
                 .overlay(alignment: .leading) {
                     Text("Search sessions")
                         .font(.system(size: 13))
-                        .foregroundColor(Theme.secondary)
+                        .ink(.quiet)
                         .opacity(query.isEmpty ? 1 : 0)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -778,7 +810,7 @@ struct SearchBox: View {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
-                        .foregroundColor(Theme.secondary)
+                        .ink(.quiet)
                 }
                 .buttonStyle(.plain)
                 .frame(width: 12) // (ends on the list's margin, like the rows' buttons)
@@ -971,14 +1003,14 @@ struct SessionRow: View {
             ZStack(alignment: .trailing) {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(Theme.secondary)
+                    .ink(.quiet)
                     .padding(.trailing, -2) // (the glyph has air on its right: this puts its ink on the margin)
                     .opacity(session.pinned && !showButtons ? 1 : 0)
                 HStack(spacing: 0) {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(hoveringClose ? .white : Theme.secondary)
+                            .foregroundColor(hoveringClose ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
                             .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
                             .contentShape(Circle())
@@ -990,7 +1022,7 @@ struct SessionRow: View {
                     Button(action: onPin) {
                         Image(systemName: session.pinned ? "pin.slash" : "pin")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(hoveringPin ? .white : Theme.secondary)
+                            .foregroundColor(hoveringPin ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
                             .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
                             .contentShape(Circle())
@@ -1061,18 +1093,19 @@ struct SessionText: View {
         var parts = [session.elapsed(at: date)]
         if let origin, !origin.isEmpty { parts.append(origin) }
         if project, !session.project.isEmpty { parts.append(session.project) }
-        let rest = Text(parts.joined(separator: " · ")).foregroundColor(Theme.secondary)
+        let grey = Ink.quiet.colour
+        let rest = Text(parts.joined(separator: " · ")).foregroundColor(grey)
         let word: Text? = {
             // (A pop-up brings its own word: what just happened.)
             let finished = session.failed ? Session.failedLabel : nil
             guard let label = extra ?? (session.status == .done ? finished : session.status.label) else { return nil }
             switch session.status {
-            case .thinking: return Text(label).foregroundColor(Theme.claudeText).fontWeight(.medium)
-            case .waiting: return Text(label).foregroundColor(Theme.violetText).fontWeight(.semibold)
+            case .thinking: return Text(label).foregroundColor(Ink.working.colour).fontWeight(.medium)
+            case .waiting: return Text(label).foregroundColor(Ink.needsYou.colour).fontWeight(.semibold)
             case .done: return Text(label).foregroundColor(Theme.chipText).fontWeight(.medium)
             }
         }()
-        return (word.map { $0 + Text(" · ").foregroundColor(Theme.secondary) + rest } ?? rest)
+        return (word.map { $0 + Text(" · ").foregroundColor(grey) + rest } ?? rest)
             .font(.system(size: 11))
             .monospacedDigit()
             .lineLimit(1)
@@ -1137,7 +1170,7 @@ struct StatusDot: View {
 }
 
 /// The body of a session's icon: a disc lit from above, with a fine bright rim, as the Mac draws its
-/// own. Painted, not glass: it sits on the list, which may itself be glass.
+/// own. Painted, not glass: it sits on the list, which is itself glass.
 struct Bead: View {
     let top: Color
     let bottom: Color
@@ -1170,7 +1203,6 @@ struct ToastWindowView: View {
         Group {
             if model.beside { ToastCallouts(model: model) } else { ToastStack(model: model) }
         }
-        .environment(\.glassSurface, model.glass)
     }
 }
 
@@ -1211,7 +1243,7 @@ struct Callout: View {
                 .truncationMode(.tail)
             Text(item.text)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(waiting ? Theme.violetText : Theme.chipText)
+                .foregroundColor(waiting ? Ink.needsYou.colour : Theme.chipText)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -1233,7 +1265,7 @@ struct Callout: View {
             Button { model.onClose?(item) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(Theme.secondary)
+                    .ink(.quiet)
                     .frame(width: 24, height: 24)
                     .contentShape(Circle())
             }
@@ -1335,7 +1367,7 @@ struct ToastCard: View {
             Button { model.onClose?(item) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(Theme.secondary)
+                    .ink(.quiet)
                     .frame(width: 24, height: 24)
                     .contentShape(Circle())
             }

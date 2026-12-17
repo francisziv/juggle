@@ -48,7 +48,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 - Sessions that changed and that you haven't gone to yet carry an orange dot on their icon, in the strip and in the list, until you click them or send them a new message. The round button shows their number on its rim.
 - A session that needs you while its row is out of sight (further down than the list reaches, or in a folded group) is named in a line under the list, with a **Jump** button.
 - Juggle's mark juggles one ball per session that is working (none when nothing is), and the widget's outline turns violet while one needs you.
-- On macOS 26 or later, **Liquid Glass** in the menu bar icon's menu draws Juggle as tinted glass over what is behind it, instead of as a solid panel. (The option is there when Juggle was built with the macOS 26 tools.)
+- Juggle is drawn as Liquid Glass: dark glass that what is behind it shows through. That needs macOS 26 or later (and a build made with the macOS 26 tools); on older versions it is a solid dark panel.
 - Press **Control+Option+J** anywhere to hide the widget, and again to bring it back. Opening Juggle again from Spotlight also brings it back.
 - Juggle's icon in the menu bar shows how many sessions need you. Its menu hides the widget or shows it again, switches between the side strip and the round button and between a list that opens on hover and one that is always open, and has the other options (clear finished, desktop watching, quit). Right-clicking the widget gives the same options. A widget you hid stays hidden the next time Juggle starts.
 

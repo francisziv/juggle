@@ -98,8 +98,6 @@ final class ToastModel: ObservableObject {
     @Published var onRight = false
     /// The pop-ups are drawn beside the strip's icons (else as one stack next to the round button).
     @Published var beside = false
-    /// Drawn as Liquid Glass, like the rest of Juggle (see `PanelController.glass`).
-    @Published var glass = false
     var onHover: ((Bool) -> Void)?
     /// The mouse came onto one pop-up beside the strip, or left it.
     var onItemHover: ((ToastItem, Bool) -> Void)?
@@ -163,14 +161,6 @@ final class PanelController: ObservableObject {
             guard style != oldValue else { return }
             UserDefaults.standard.set(style.rawValue, forKey: "widgetStyle")
             styleChanged()
-        }
-    }
-    /// Juggle's surfaces are Liquid Glass (macOS 26 and later) instead of the solid panel colour.
-    @Published var glass = Theme.glassAvailable && UserDefaults.standard.bool(forKey: "glassSurface") {
-        didSet {
-            guard glass != oldValue else { return }
-            UserDefaults.standard.set(glass, forKey: "glassSurface")
-            toast.glass = glass
         }
     }
     /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
@@ -279,7 +269,6 @@ final class PanelController: ObservableObject {
         let toastHost = NSHostingView(rootView: ToastWindowView(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
-        toast.glass = glass
         toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }
         // Beside the strip each pop-up stands alone: the one the mouse is on stays for as long as it is.
         toast.onItemHover = { [weak self] item, inside in

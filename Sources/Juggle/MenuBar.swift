@@ -53,9 +53,6 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         add(to: menu, "Group by Account", #selector(toggleGroups)).state = store.grouped ? .on : .off
-        if Theme.glassAvailable {
-            add(to: menu, "Liquid Glass", #selector(toggleGlass)).state = panel.glass ? .on : .off
-        }
         add(to: menu, "Clear Finished Sessions", #selector(clearFinished))
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop)).state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
@@ -78,7 +75,6 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     @objc private func listOnHover() { panel.keepListOpen = false }
     @objc private func listAlwaysOpen() { panel.keepListOpen = true }
     @objc private func toggleGroups() { store.grouped.toggle() }
-    @objc private func toggleGlass() { panel.glass.toggle() }
     @objc private func clearFinished() { store.clearDone() }
     @objc private func toggleDesktop() { store.watchDesktop.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
