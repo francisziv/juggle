@@ -9,6 +9,8 @@ import SQLite3
 /// Strictly read-only, and it needs no permission. These are internal files of the app, so an update to
 /// ChatGPT can change them; then ChatGPT rows just stop appearing.
 /// It can tell "thinking" from "done", but not when ChatGPT is waiting for an approval.
+/// Like a copy of the Claude app, the ChatGPT app counts as open on everything of the last 24 hours while it
+/// runs (see `isListed`). They are read again the moment one of those files changes or the app starts or quits.
 final class ChatGPTWatcher {
     static let bundleID = "com.openai.codex"
     static let idPrefix = "chatgpt-"
@@ -26,8 +28,10 @@ final class ChatGPTWatcher {
     private let codexHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
     private let maxAge: TimeInterval
     private let onUpdate: ([Item]) -> Void
-    private var timer: Timer?
+    private let folders = FolderWatch()
+    private var backstop: Timer?
     private var busy = false
+    private var again = false
     private let log = ChatGPTLog()
 
     init(maxAge: TimeInterval, onUpdate: @escaping ([Item]) -> Void) {
@@ -36,22 +40,51 @@ final class ChatGPTWatcher {
     }
 
     func start() {
+        folders.onChange = { [weak self] _ in self?.poll() }
+        folders.watch(watched)
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == Self.bundleID else { return }
+                // (An app that quits is still listed as running for a moment.)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.poll() }
+            }
+        }
+        // For what no file says: a turn that went quiet ended, and a chat ages past 24 hours.
+        backstop = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.poll() }
         poll()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.poll() }
     }
 
+    /// The chat list, the Codex session files and the app's log (each of those folders may not exist yet).
+    private var watched: [String] {
+        [codexHome.appendingPathComponent("sqlite").path, codexHome.appendingPathComponent("sessions").path,
+         ChatGPTLog.root.path]
+    }
+
+    /// Reads now, or once the read under way is over; at most once a second, as the app's log changes often.
     private func poll() {
-        guard !busy else { return }
+        folders.watch(watched) // (a folder made since the last look)
+        guard !busy else { again = true; return }
         busy = true
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first?.processIdentifier
         queue.async { [weak self] in
             let items = self?.read(pid: pid)
             DispatchQueue.main.async {
-                self?.busy = false
+                guard let self else { return }
                 // nil = the database was busy or unreadable this time: keep what is shown.
-                if let items { self?.onUpdate(items) }
+                if let items { self.onUpdate(items) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.busy = false
+                    if self.again { self.again = false; self.poll() }
+                }
             }
         }
+    }
+
+    /// Only what is open is listed: everything of the last 24 hours while the app runs, and a session that is
+    /// working whether it does or not (the `codex` command runs it).
+    static func isListed(_ item: Item, appOpen: Bool, cutoff: Date) -> Bool {
+        item.thinking || appOpen && item.lastActivity > cutoff
     }
 
     // MARK: - Reading
@@ -94,7 +127,7 @@ final class ChatGPTWatcher {
             items.append(Item(id: Self.idPrefix + id, title: "", thinking: true,
                               lastActivity: Date(), url: "https://chatgpt.com/c/\(id)", source: "ChatGPT"))
         }
-        return items + localSessions(since: cutoff, known: local)
+        return (items + localSessions(since: cutoff, known: local)).filter { Self.isListed($0, appOpen: pid != nil, cutoff: cutoff) }
     }
 
     /// Codex sessions that run on this Mac, from the app or from the `codex` command.

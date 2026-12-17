@@ -20,16 +20,17 @@ struct ScannedSession {
 
 /// Which account each place belongs to, by the name shown in the list (the account's email address).
 struct AccountBook {
-    /// Claude Code config folder (~/.claude, ~/.claude-work, …) → account.
+    /// Claude Code config folder (by real path, whatever it is called) → account.
     var byConfigDir: [String: String] = [:]
     /// Claude desktop app data folder (one per copy of the app) → account.
     var byDataDir: [String: String] = [:]
 }
 
-/// Lists the sessions of the last 24 hours from what Claude already keeps on this Mac:
+/// Lists sessions from what Claude already keeps on this Mac, in every profile `Profiles` knows (those of the
+/// last 24 hours, and running ones however old):
 /// - Claude Code transcripts: <config folder>/projects/<project>/<session id>.jsonl
 /// - the Claude desktop app's records of its Code and Cowork sessions:
-///   ~/Library/Application Support/Claude*/{claude-code-sessions,local-agent-mode-sessions}/<account>/<org>/local_*.json
+///   <data folder>/{claude-code-sessions,local-agent-mode-sessions}/<account>/<org>/local_*.json
 /// Titles are the ones Claude wrote there. Nothing is changed in these files, and whole transcripts are never read:
 /// only the first and last part of each, and only when the file changed.
 final class HistoryScanner {
@@ -49,54 +50,54 @@ final class HistoryScanner {
     }
 
     /// Something just happened in a session (a hook fired): look again shortly, once.
-    func rescanSoon() {
-        guard soon == nil else { return }
+    func rescanSoon(after requested: TimeInterval = 2) {
+        let delay = max(requested, 1 - Date().timeIntervalSince(lastScanEnd))
+        let due = Date().addingTimeInterval(delay)
+        // One pending look at a time, the sooner one winning.
+        if soon != nil, let soonDue, soonDue <= due { return }
+        soon?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.soon = nil
+            self?.soonDue = nil
             self?.scan()
         }
         soon = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        soonDue = due
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+    private var soonDue: Date?
+
+    /// One look at a time, and a second between the end of one and the start of the next: changes come in
+    /// bursts, and each look reads every profile.
+    private var scanning = false
+    private var scanAgain = false
+    private var lastScanEnd = Date.distantPast
 
     private func scan() {
+        guard !scanning else { scanAgain = true; return }
+        scanning = true
         queue.async { [weak self] in
             guard let self else { return }
             let (found, book) = self.collect()
-            DispatchQueue.main.async { self.onResult?(found, book) }
+            DispatchQueue.main.async {
+                self.scanning = false
+                self.lastScanEnd = Date()
+                self.onResult?(found, book)
+                if self.scanAgain {
+                    self.scanAgain = false
+                    self.rescanSoon(after: 0)
+                }
+            }
         }
     }
 
     // MARK: - Where to look
 
-    /// Claude Code config folders: ~/.claude and any ~/.claude-<name> (one per account, set with CLAUDE_CONFIG_DIR).
-    static func configDirs() -> [String] {
-        let home = NSHomeDirectory()
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
-        var seen = Set<String>()
-        return names
-            .filter { $0 == ".claude" || $0.hasPrefix(".claude-") }
-            .sorted()
-            .map { (home as NSString).appendingPathComponent($0) }
-            .filter { isDirectory($0 + "/projects") }
-            .filter { seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted }
-    }
+    /// Claude Code config folders, by real path: every one Juggle has seen in use (see `Profiles`).
+    static func configDirs() -> [String] { Profiles.shared.cliFolders() }
 
-    /// Data folders of the Claude desktop app: "Claude", and one more per extra copy (for example "Claude-Second").
-    private static func desktopDataDirs() -> [String] {
-        let base = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support")
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
-        return names
-            .filter { $0 == "Claude" || $0.hasPrefix("Claude-") }
-            .sorted()
-            .map { (base as NSString).appendingPathComponent($0) }
-            .filter { isDirectory($0 + "/claude-code-sessions") || isDirectory($0 + "/local-agent-mode-sessions") }
-    }
-
-    private static func isDirectory(_ path: String) -> Bool {
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
-    }
+    /// Data folders of the Claude desktop app, by real path: every one Juggle has seen in use.
+    private static func desktopDataDirs() -> [String] { Profiles.shared.desktopFolders() }
 
     // MARK: - One scan
 
@@ -115,6 +116,7 @@ final class HistoryScanner {
     }
 
     private func collect() -> ([ScannedSession], AccountBook) {
+        Profiles.shared.lookAtRunningIfDue()
         let cutoff = Date().addingTimeInterval(-SessionStore.window)
         var known: [Account] = []
         var dirAccount: [String: Account] = [:]
@@ -122,6 +124,7 @@ final class HistoryScanner {
         var hidden = Set<String>() // archived in the desktop app
         var livePaths = Set<String>()
         var busy = Set<String>()
+        var running = Set<String>()
 
         // Claude Code: one transcript per session.
         for dir in Self.configDirs() {
@@ -132,16 +135,18 @@ final class HistoryScanner {
             // Claude Code keeps a small file per running session, with whether it is working right now.
             for file in Self.children(of: URL(fileURLWithPath: dir).appendingPathComponent("sessions"))
             where file.pathExtension == "json" {
-                guard let record = Self.json(file), record["status"] as? String == "busy",
-                      let id = record["sessionId"] as? String,
-                      let pid = (record["pid"] as? NSNumber)?.int32Value, kill(pid, 0) == 0 else { continue }
-                busy.insert(id)
+                guard let record = Self.json(file), let id = record["sessionId"] as? String,
+                      Profiles.runsSession(record) else { continue }
+                running.insert(id)
+                if record["status"] as? String == "busy" { busy.insert(id) }
             }
             let projects = URL(fileURLWithPath: dir).appendingPathComponent("projects")
             for project in Self.children(of: projects) where project.hasDirectoryPath {
                 for file in Self.children(of: project) where file.pathExtension == "jsonl" {
                     let id = file.deletingPathExtension().lastPathComponent
-                    guard !id.hasPrefix("agent-"), let modified = Self.modified(file), modified > cutoff else { continue }
+                    // (A session still open is read however long ago it last did something.)
+                    guard !id.hasPrefix("agent-"), let modified = Self.modified(file),
+                          modified > cutoff || running.contains(id) else { continue }
                     livePaths.insert(file.path)
                     let info: TranscriptInfo
                     if let cached = transcripts[file.path], cached.modified == modified {
@@ -285,8 +290,8 @@ final class HistoryScanner {
     /// The account signed in to a Claude Code config folder. Claude Code keeps it in `.claude.json`:
     /// inside the folder, or in the home folder for the default ~/.claude.
     private func account(ofConfigDir dir: String) -> Account? {
-        var candidates = [dir + "/.claude.json"]
-        if (dir as NSString).lastPathComponent == ".claude" { candidates.append(NSHomeDirectory() + "/.claude.json") }
+        // (The default folder keeps its account in the home folder, not in itself.)
+        let candidates = Profiles.shared.accountFiles(ofConfigDir: dir)
         for path in candidates {
             let url = URL(fileURLWithPath: path)
             guard let modified = Self.modified(url) else { continue }

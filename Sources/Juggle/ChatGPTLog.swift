@@ -5,7 +5,8 @@ import Foundation
 /// or a refetch with statusBefore=idle when it ends. Only ids, times and these words are used; nothing is stored.
 /// Plain chats are not logged this way, so for them only "done" is known.
 final class ChatGPTLog {
-    private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
+    static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
+    private var root: URL { Self.root }
     private var pid: pid_t = 0
     private var offsets: [URL: UInt64] = [:]
     private var running: [String: Date] = [:]
@@ -70,7 +71,13 @@ final class ChatGPTLog {
         } else if line.contains("reassigned browser use route") {
             guard let a = field("sourceConversationId", line), let b = field("targetConversationId", line) else { return }
             // Of two temporary ids, "client-new-thread" is the one that gets linked to the real id.
-            if isTemporary(a), !a.hasPrefix("client-new-thread") { link(a, to: b) } else if isTemporary(b) { link(b, to: a) } else if isTemporary(a) { link(a, to: b) }
+            if isTemporary(a), !a.hasPrefix("client-new-thread") {
+                link(a, to: b)
+            } else if isTemporary(b) {
+                link(b, to: a)
+            } else if isTemporary(a) {
+                link(a, to: b)
+            }
         } else if line.contains("browser sidebar owner sync") {
             guard let id = field("conversationId", line), isTemporary(id),
                   let path = field("ownerRoutePath", line), path.hasPrefix("/c/") else { return }

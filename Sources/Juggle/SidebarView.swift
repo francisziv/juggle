@@ -261,10 +261,17 @@ struct WidgetButton: View {
             }
         }
         .contentShape(Circle())
+        .pointer(.openHand, menu: true)
         .gesture(
             DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                .onChanged { _ in controller.dragChanged() }
-                .onEnded { _ in controller.dragEnded() }
+                .onChanged { _ in
+                    Pointer.hold(.closedHand)
+                    controller.dragChanged()
+                }
+                .onEnded { _ in
+                    controller.dragEnded()
+                    Pointer.letGo()
+                }
                 .exclusively(before: TapGesture().onEnded { controller.toggle() })
         )
         // (The ring starts to pulse when a session comes to need you, not only if one did at launch.)
@@ -375,7 +382,7 @@ struct SessionList: View {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 18, weight: .medium))
                             }
-                            Text(store.query.isEmpty ? "No sessions in the last 24 hours" : "No results found")
+                            Text(store.query.isEmpty ? "No open Claude sessions" : "No results found")
                                 .font(.system(size: 12))
                         }
                         .ink(.quiet)
@@ -427,6 +434,19 @@ struct SessionList: View {
                     .padding(.horizontal, Metrics.gutter)
                     .padding(.top, Metrics.cardTop)
             }
+
+            if let folder = store.sharedFolder {
+                let name = (folder as NSString).lastPathComponent
+                // (Information, not a session that needs you: drawn quiet, violet stays for that.)
+                PermissionCard(bare: compact, symbol: "person.2", tint: .quiet, title: "Two Claude apps, one login",
+                               detail: "In \u{201C}\(name)\u{201D}", button: "Fix\u{2026}") {
+                    Self.explainSharedFolder(folder, then: store.acknowledgeSharedFolder)
+                }
+                .help("Both copies of Claude use \(folder)")
+                .padding(.horizontal, Metrics.gutter)
+                .padding(.top, Metrics.cardTop)
+                .transition(PanelController.reduceMotion ? .opacity : .collapse)
+            }
         }
         .padding(.bottom, Metrics.bottom)
         .frame(width: Metrics.listWidth)
@@ -469,7 +489,35 @@ struct SessionList: View {
         .frame(height: Metrics.header, alignment: .top)
         // The whole header is the handle the open list is moved by; the grip says so.
         .overlay(DragHandle(onDrag: { controller.listDragChanged() }, onEnd: { controller.listDragEnded() })
+            .pointer(.openHand, menu: true)
             .help("Drag to move Juggle"))
+    }
+
+    /// What sharing a folder means, and the way out: the command that starts a copy on a folder of its own.
+    static func explainSharedFolder(_ folder: String, then dontShowAgain: () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Two copies of Claude share one folder"
+        alert.informativeText = "Both use \(folder), so they share one login: signing in to another account in "
+            + "either one changes it for both the next time they start.\n\nTo keep an account apart, quit one copy "
+            + "and start it on a folder of its own with the command below (Copy Command puts it on the clipboard)."
+        let command = "open -n -a Claude --args --user-data-dir=\"$HOME/Library/Application Support/Claude-2\""
+        let field = NSTextField(labelWithString: command)
+        field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        field.isSelectable = true
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Copy Command")
+        alert.addButton(withTitle: "Don\u{2019}t Show Again")
+        alert.addButton(withTitle: "Cancel")
+        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+        case .alertSecondButtonReturn:
+            dontShowAgain()
+        default:
+            break
+        }
     }
 }
 
@@ -509,7 +557,10 @@ struct DragHandle: NSViewRepresentable {
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { moved = false }
+        override func mouseDown(with event: NSEvent) {
+            moved = false
+            Pointer.hold(.closedHand) // (the hand closes as it takes hold, as in any Mac app)
+        }
         override func mouseDragged(with event: NSEvent) {
             moved = true
             onDrag?()
@@ -517,8 +568,9 @@ struct DragHandle: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             if moved { onEnd?() }
             moved = false
+            Pointer.letGo()
         }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+        override func cursorUpdate(with event: NSEvent) { Pointer.refresh() }
     }
 }
 
@@ -569,16 +621,9 @@ struct GroupHeader: View {
                     .font(.system(size: 8, weight: .bold))
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .animation(.easeOut(duration: 0.15), value: folded)
-                    .opacity(bare ? 0 : 1)
+                    .opacity(bare ? 0 : hovering ? 1 : 0.62)
                     .frame(width: Metrics.symbol)
-                    // Closed to a strip, an arrow would say "scroll". There a group is a short line
-                    // between icons, and a folded one three dots in the colour of what is going on inside.
-                    // (Raised a little: centred in the air between the icons above and below it.)
-                    .overlay { stripSign.offset(y: -2).opacity(bare ? 1 : 0) }
-                Text(group.label)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                label
                     // The name first (the chips give way to it), but folded it leaves room for at least one.
                     .frame(maxWidth: folded ? 170 : .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -598,13 +643,42 @@ struct GroupHeader: View {
             }
             .foregroundColor(hovering ? .white : Theme.chipText)
             .padding(.horizontal, Metrics.inner)
-            .padding(.bottom, 4)
+            .padding(.bottom, 3)
             .frame(maxWidth: .infinity, minHeight: Metrics.groupLabel, maxHeight: Metrics.groupLabel, alignment: .bottomLeading)
+            // Closed to a strip, an arrow would say "scroll". There a group is a short line between icons, and
+            // a folded one three dots in the colour of what is going on inside: in the icons' column, centred
+            // in the header, which is the middle of the air between the icons above and below it.
+            .overlay(alignment: .leading) {
+                stripSign.frame(width: Metrics.symbol).padding(.leading, Metrics.inner).opacity(bare ? 1 : 0)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .pointer(.pointingHand, menu: true)
         .help(folded ? "Show these sessions" : "Fold this group")
+    }
+
+    /// A section label, not a third kind of title: where the sessions run, in small tracked capitals, then
+    /// the account in plain case, each a step quieter than a session's second line. So a title (white,
+    /// mixed case), its second line and the label above them read apart at a glance. Short of room, the
+    /// account gives way first and loses its end, as text does everywhere else in the list.
+    private var label: some View {
+        let parts = group.label.components(separatedBy: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(parts[0].uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
+                .foregroundColor(Theme.chipText.opacity(hovering ? 0.95 : 0.62))
+                .layoutPriority(1)
+            if parts.count > 1 {
+                Text(parts.dropFirst().joined(separator: " · "))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.55))
+            }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
     }
 
     @ViewBuilder private var stripSign: some View {
@@ -883,6 +957,7 @@ struct SearchBox: View {
                         .accessibilityHidden(true)
                 }
                 .besideIcons()
+                .pointer(.iBeam, menu: true)
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -892,6 +967,7 @@ struct SearchBox: View {
                 .buttonStyle(.plain)
                 .frame(width: 12) // (ends on the list's margin, like the rows' buttons)
                 .contentShape(Rectangle().inset(by: -8))
+                .pointer(.pointingHand)
                 .help("Clear search")
                 .accessibilityLabel("Clear search")
             }
@@ -1056,6 +1132,7 @@ struct OpenAIKnot: View {
     private static let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24"><path d="\(outline)"/></svg>
         """
+    // (The knot's outline, as one SVG path.) swiftlint:disable:next line_length
     private static let outline = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z"
 }
 
@@ -1187,6 +1264,7 @@ struct SessionRow: View, Equatable {
             pointerIn = inside
             if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
         }
+        .pointer(.pointingHand, menu: true)
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }
 
@@ -1207,9 +1285,9 @@ struct SessionRow: View, Equatable {
 /// A session's title, and under it its status, how long ago, and its project folder.
 struct SessionText: View {
     let session: Session
-    var extra: String? = nil
+    var extra: String?
     /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
-    var origin: String? = nil
+    var origin: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1441,6 +1519,7 @@ struct Callout: View {
             model.onItemHover?(item, $0)
         }
         .onTapGesture { model.onOpen?(item) }
+        .pointer(.pointingHand)
         .help("Go to this session")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -1548,13 +1627,18 @@ struct ToastCard: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { model.onOpen?(item) }
+        .pointer(.pointingHand)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.onOpen?(item) }
         .gesture(
             DragGesture(minimumDistance: 8)
-                .onChanged { drag = max(0, $0.translation.width) }
+                .onChanged {
+                    drag = max(0, $0.translation.width)
+                    Pointer.hold($0.translation.width > 70 ? .disappearingItem : .closedHand)
+                }
                 .onEnded { value in
+                    Pointer.letGo()
                     if value.translation.width > 70 {
                         model.onClose?(item)
                     } else {
@@ -1607,6 +1691,7 @@ struct WaitingCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointer(.pointingHand, menu: true)
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
@@ -1619,21 +1704,28 @@ struct WaitingCard: View {
 struct PermissionCard: View {
     /// Only the icon will show (side strip, closed): no plate behind it.
     var bare = false
+    var symbol = "hand.raised"
+    /// The symbol's colour: violet when it asks something of you.
+    var tint: Ink = .needsYou
+    var title = "Allow watching the Claude app"
+    var detail = "Turn on Juggle in Accessibility"
+    var button = "Open"
     let action: () -> Void
 
     var body: some View {
         HStack(spacing: Metrics.symbolGap) {
             Tile().overlay(
-                Image(systemName: "hand.raised")
+                Image(systemName: symbol)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Ink.needsYou.colour)
+                    .foregroundColor(tint.colour)
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Allow watching the Claude app")
+                Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
-                Text("Turn on Juggle in Accessibility")
+                    .lineLimit(1)
+                Text(detail)
                     .font(.system(size: 11))
                     .ink(.quiet)
                     .lineLimit(1)
@@ -1641,7 +1733,7 @@ struct PermissionCard: View {
             .besideIcons()
             Spacer(minLength: 0)
             Button(action: action) {
-                Text("Open")
+                Text(button)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 56, height: 28)
@@ -1649,7 +1741,11 @@ struct PermissionCard: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointer(.pointingHand, menu: true)
+            .accessibilityLabel(Text(button.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2026}"))))
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(title))
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
         .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))

@@ -48,8 +48,10 @@ final class EditorWatcher {
         var window: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
               let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        // (A CF type, checked by its type id above.) swiftlint:disable:next force_cast
+        let element = window as! AXUIElement
         var title: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success
+        guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &title) == .success
         else { return nil }
         return title as? String
     }

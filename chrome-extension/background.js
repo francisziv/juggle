@@ -38,6 +38,48 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   post({ session_id: `web-${chat}`, hook_event_name: "ExternalClosed", source: "Chrome" });
 });
 
+// What is open, read from the tabs themselves: every chat and every Code session a claude.ai tab shows.
+// Juggle lists only what is open, so it hears this the moment a tab opens, closes or moves on, and
+// every half minute (Juggle may have just started).
+let openWork = null;
+function postOpenSoon() {
+  clearTimeout(openWork);
+  openWork = setTimeout(postOpen, 250);
+}
+
+// Each Chrome profile runs its own copy of this extension and sees only its own tabs: Juggle keeps one list
+// per copy, told apart by an id made once and kept.
+async function instanceID() {
+  const { instance } = await chrome.storage.local.get("instance");
+  if (typeof instance === "string" && instance) return instance;
+  const made = crypto.randomUUID();
+  await chrome.storage.local.set({ instance: made });
+  return made;
+}
+
+async function postOpen() {
+  // (When the tabs were read: a report that arrives after a newer one is old news.)
+  const takenAt = Date.now();
+  const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+  const chats = new Set();
+  const code = new Set();
+  for (const tab of tabs) {
+    let path = "";
+    try { path = new URL(tab.url || "").pathname; } catch (e) { continue; }
+    const chat = path.match(/^\/chat\/([0-9a-z-]{8,})/i);
+    if (chat) chats.add(chat[1]);
+    const session = path.match(/^\/code\/(session_[A-Za-z0-9]+)/);
+    if (session) code.add(session[1]);
+  }
+  post({ hook_event_name: "ExternalOpen", source: "Chrome", chats: [...chats], code: [...code],
+         instance: await instanceID(), taken_at: takenAt, extension_version: chrome.runtime.getManifest().version });
+}
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url || (change.status === "complete" && (tab.url || "").startsWith("https://claude.ai/"))) postOpenSoon();
+});
+chrome.tabs.onRemoved.addListener(postOpenSoon);
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!sender.tab) return;
   if (msg?.account) codeAccount = msg.account;
@@ -136,10 +178,13 @@ async function pollCode() {
         codeAccount = me.email_address || (me.account && me.account.email_address) || "";
       } catch (e) { /* the account stays unnamed until a claude.ai tab names it */ }
     }
+    // (An answer without its list says nothing: posting an empty one would take every session away.)
+    if (!answer || !Array.isArray(answer.data)) return;
     const since = Date.now() - CODE_RECENT_MS;
-    const sessions = (answer.data || [])
+    const all = answer.data.filter((s) => s && typeof s.id === "string" && s.id.startsWith("cse_"));
+    const sessions = all
       .map((s) => ({ s, at: s.last_event_at || s.updated_at || s.created_at }))
-      .filter(({ s, at }) => s && typeof s.id === "string" && s.id.startsWith("cse_") && at && Date.parse(at) > since)
+      .filter(({ at }) => at && Date.parse(at) > since)
       .map(({ s, at }) => ({
         // Its page is claude.ai/code/session_…, the same id with another prefix.
         id: s.id.replace(/^cse_/, "session_"),
@@ -148,7 +193,10 @@ async function pollCode() {
         updated_at: at,
       }));
     await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(),
-      extension_version: chrome.runtime.getManifest().version, sessions });
+      extension_version: chrome.runtime.getManifest().version, sessions,
+      // Every session claude.ai still has, of any age, and whether that was all of them: what is missing
+      // from a whole list was deleted.
+      all_ids: all.map((s) => s.id.replace(/^cse_/, "session_")), complete: answer.data.length < 50 && !answer.has_more });
   } catch (e) {
     // Signed out of claude.ai, or the address changed: nothing to list.
   } finally {
@@ -182,7 +230,7 @@ async function reloadIfUpdated() {
     const { loadedFiles, loadedAt } = await chrome.storage.local.get(["loadedFiles", "loadedAt"]);
     if (!loadedFiles) return noteOwnFiles();
     // (Not twice in a minute, whatever happens.)
-    if (Date.now() - (loadedAt || 0) < 60 * 1000) return;
+    if (Date.now() - (Number(loadedAt) || 0) < 60 * 1000) return;
     if ((await ownFiles()) !== loadedFiles) {
       await chrome.storage.local.set({ loadedAt: Date.now() });
       chrome.runtime.reload();
@@ -196,9 +244,11 @@ chrome.alarms.create("code", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== "code") return;
   reloadIfUpdated();
+  postOpen();
   pollSoon();
 });
-chrome.runtime.onStartup.addListener(pollSoon);
+chrome.runtime.onStartup.addListener(() => { postOpen(); pollSoon(); });
 chrome.windows.onFocusChanged.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
 chrome.tabs.onActivated.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
 pollSoon();
+postOpen();

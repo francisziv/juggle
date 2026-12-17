@@ -83,7 +83,8 @@ struct Session: Identifiable, Equatable, Codable {
         set { failedFlag = newValue ? true : nil }
     }
 
-    /// Pinned sessions are listed first, above any group, and stay until unpinned.
+    /// Pinned sessions are listed first, above any group. A pinned session that closes leaves like any other;
+    /// its pin waits (up to 30 days) and comes back with it when it opens again.
     var pinned: Bool {
         get { pinnedFlag ?? false }
         set { pinnedFlag = newValue ? true : nil }
@@ -173,10 +174,12 @@ struct Session: Identifiable, Equatable, Codable {
         let s = max(0, Int(now.timeIntervalSince(since)))
         let text: String
         // (A session that has just finished says so: a bare "now" would read as still going.)
-        if s < 60 { return status == .done ? "just now" : "now" }
-        else if s < 3600 { text = "\(s / 60)m" }
-        else if s < 48 * 3600 { text = "\(s / 3600)h" }
-        else { text = "\(s / 86400)d" }
+        switch s {
+        case ..<60: return status == .done ? "just now" : "now"
+        case ..<3600: text = "\(s / 60)m"
+        case ..<(48 * 3600): text = "\(s / 3600)h"
+        default: text = "\(s / 86400)d"
+        }
         return status == .done ? text + " ago" : text
     }
 
@@ -206,12 +209,23 @@ struct HookPayload: Decodable {
     var url: String?
     var account: String?
     var sessions: [ExternalItem]?
+    /// What the Chrome extension says is open in claude.ai tabs (event "ExternalOpen").
+    var chats: [String]?
+    var code: [String]?
     /// The chat's tab is in front and focused: the user is looking at it.
     var visible: Bool?
     /// "ExternalCode": the Claude Code session on the web that the tab in front shows, if any.
     var seen: String?
     /// "ExternalCode": the version of the Chrome extension that sent it.
     var extensionVersion: String?
+    /// "ExternalOpen": which copy of the extension sent it (one per Chrome profile), and when it read its
+    /// tabs (milliseconds since 1970).
+    var instance: String?
+    var takenAt: Double?
+    /// "ExternalCode": every session id claude.ai listed, of any age (`sessions` has only the recent ones),
+    /// and whether that was all of them (claude.ai gives at most a page).
+    var allIds: [String]?
+    var complete: Bool?
 }
 
 /// One recent claude.ai chat or Claude Code session on the web, as listed by the Chrome extension.
@@ -236,7 +250,7 @@ struct SessionGroup: Identifiable {
 }
 
 final class SessionStore: ObservableObject {
-    /// Sessions stay listed for this long after their last activity.
+    /// While a copy of the desktop app runs, its sessions active within this long are listed.
     static let window: TimeInterval = 24 * 3600
     /// The desktop app's link that opens one of its own Code sessions: …?session=local_<id>.
     static let desktopSessionLink = "claude://code/continue?session="
@@ -305,19 +319,76 @@ final class SessionStore: ObservableObject {
 
     /// Rows the user removed, and when: they stay out until the session has newer activity.
     private var dismissed: [String: Date] = [:]
+    /// Sessions that just closed, until when they are not read back in (see `close`). Not a removal by
+    /// the user: a closed chat opened again is listed again.
+    private var closing: [String: Date] = [:]
+    /// The data folders of the desktop app's running copies, until a copy starts or quits.
+    private var copyFolders: Set<String>?
     /// Sessions that were working when Juggle last quit. The first look at the disk says if they still are.
     private var wereThinking = Set<String>()
+    /// Juggle lists only what is open. What Chrome's claude.ai tabs show ("web-<id>"), as the extension last
+    /// said, and when; and what the desktop app's windows show (their keys, "desktop-<id>").
+    private var webOpen = Set<String>()
+    /// What each copy of the Chrome extension last said its tabs show (one copy per Chrome profile), when
+    /// that was heard, and when the copy read its tabs.
+    private var webOpenBy: [String: (open: Set<String>, heard: Date, takenAt: Double)] = [:]
+    /// Chat rows whose tab closed lately, as they were: a tab showing the chat again brings it back as it was.
+    private var closedChats: [String: Session] = [:]
+    private var desktopShown = Set<String>()
+    /// Sessions pinned when Juggle last quit and not open again yet: one that opens comes back pinned.
+    /// Pins of closed sessions, by `pinKey`, with when each closed: a pin waits for its session to open
+    /// again, for up to `pinsWait`.
+    private var savedPins: [String: Date] = [:]
+    private static let pinsWait: TimeInterval = 30 * 24 * 3600
+
+    /// One session can be listed under more than one id (a cloud session in a Chrome tab, or in the
+    /// desktop app): its pin belongs to the session, not to the row.
+    static func pinKey(_ id: String) -> String {
+        for prefix in ["web-", "desktop-code-"] where id.hasPrefix(prefix) { return String(id.dropFirst(prefix.count)) }
+        return id
+    }
+
+    /// Whether a session opening again was pinned when it closed (and its pin no longer waits).
+    private func takePin(_ id: String) -> Bool { savedPins.removeValue(forKey: Self.pinKey(id)) != nil }
+    /// The extension's last list of Code sessions on the web (taken again when a tab opens one of them).
+    private var lastWebCode: HookPayload?
     private var scannedOnce = false
     private var housekeeping: Timer?
     private var exitWatch: Timer?
     /// Claude Code sessions whose process was running at the last look (see `watchExits`).
     private var running = Set<String>()
+    /// The system tells the moment each running Claude Code process exits (by pid).
+    private var exitSources: [pid_t: DispatchSourceProcess] = [:]
     private var saveWork: DispatchWorkItem?
     private let history = HistoryScanner()
+    /// The folders where Claude keeps a file per running session (CLI) and its record of each session (the
+    /// desktop app): a change there is read within a moment.
+    private let folderWatch = FolderWatch()
     private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
     private var chatGPTWatcher: ChatGPTWatcher?
     private var editorWatcher: EditorWatcher?
+
+    /// A data folder two running copies of the desktop app share (so they share one login), until the user
+    /// has acknowledged it. The list shows a card for it.
+    @Published private(set) var sharedFolder: String? {
+        didSet { onChange?() }
+    }
+
+    /// Two copies on one folder: said once per folder.
+    func acknowledgeSharedFolder() {
+        guard let folder = sharedFolder else { return }
+        var seen = UserDefaults.standard.stringArray(forKey: "sharedFolderHintsSeen") ?? []
+        seen.append(folder)
+        UserDefaults.standard.set(seen, forKey: "sharedFolderHintsSeen")
+        checkSharedFolders()
+    }
+
+    private func checkSharedFolders() {
+        let seen = Set(UserDefaults.standard.stringArray(forKey: "sharedFolderHintsSeen") ?? [])
+        let shared = Profiles.sharedFolders(DesktopWatcher.runningCopyFolders()).first { !seen.contains($0) }
+        if shared != sharedFolder { sharedFolder = shared }
+    }
 
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
     @Published private(set) var desktopNeedsPermission = false {
@@ -338,19 +409,48 @@ final class SessionStore: ObservableObject {
         housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.tidy()
         }
-        exitWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        // (A safety net: a process's exit and a new session file are seen the moment they happen.)
+        exitWatch = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.watchExits()
         }
-        exitWatch?.tolerance = 1
+        exitWatch?.tolerance = 3
         // Sessions already on this Mac are listed right away, then the list is refreshed every minute.
         history.onResult = { [weak self] found, book in
             guard let self else { return }
             self.accounts = book
+            self.watchProfileFolders()
             self.merge(found, atLaunch: !self.scannedOnce)
             self.scannedOnce = true
+            // (Every running session listed has its exit watched, however it came to be listed: a session
+            // file read half-written by the folder watch can be read whole by this look.)
+            self.watchExits()
         }
+        folderWatch.onChange = { [weak self] paths in
+            guard let self else { return }
+            self.watchProfileFolders()
+            // A running-session file changed: a process started or ended, or one went busy or idle (which
+            // only matters if a session came or went). A desktop record changed: read it.
+            let sessionFiles = paths.allSatisfy { $0.contains("/sessions/") }
+            if self.watchExits() || !sessionFiles { self.history.rescanSoon(after: 0.3) }
+        }
+        watchProfileFolders(lookAgain: false) // (before the first look, so nothing written meanwhile goes unseen)
         history.start()
 
+        let workspace = NSWorkspace.shared.notificationCenter
+        // Asleep, the extension can't report: what it last said holds until it can again.
+        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            for key in self.webOpenBy.keys { self.webOpenBy[key]?.heard = Date() }
+        }
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == DesktopWatcher.bundleID else { return }
+                // (A copy that quits is still listed as running for a moment.)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.desktopCopiesChanged() }
+            }
+        }
+        checkSharedFolders()
         desktopWatcher = DesktopWatcher(store: self)
         desktopWatcher?.onPermissionChange = { [weak self] needs in
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
@@ -424,7 +524,12 @@ final class SessionStore: ObservableObject {
             return
         }
         if event == "ExternalCode" {
+            lastWebCode = p
             mergeWebCode(p)
+            return
+        }
+        if event == "ExternalOpen" {
+            applyWebOpen(p)
             return
         }
         guard let id = p.sessionId, !id.isEmpty else { return }
@@ -442,6 +547,7 @@ final class SessionStore: ObservableObject {
                 if !known { s.status = .done }
             }
             history.rescanSoon()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.watchExits() }
         case "UserPromptSubmit":
             upsert(id, payload: p, headers: headers, now: now) { s in
                 // Until Claude names the session, show the first line of the first message.
@@ -499,14 +605,9 @@ final class SessionStore: ObservableObject {
                 s.failed = true
             }
         case "SessionEnd":
-            // Closed (its tab or terminal was closed, or it exited): it leaves the list, as a removed row
-            // does, and comes back only if it is resumed.
-            // A pinned one stays, finished: pinning says "I want this one around".
-            if sessions.first(where: { $0.id == id })?.pinned == true {
-                update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
-            } else {
-                close(id, at: now)
-            }
+            // Closed (its tab or terminal was closed, or it exited): it leaves the list, pinned or not, and
+            // comes back only if it is resumed.
+            ended(id, at: now)
         case "ExternalClosed":
             // The last Chrome tab showing a claude.ai chat was closed: the same as above, for a chat.
             ended(id, at: now)
@@ -575,30 +676,71 @@ final class SessionStore: ObservableObject {
         if let v = p.extensionVersion, v != extensionVersion {
             extensionVersion = v
             NSLog("Juggle: Chrome extension %@", v)
+            // (Readable with `defaults read io.github.francisziv.juggle chromeExtensionVersion`.)
+            UserDefaults.standard.set(v, forKey: "chromeExtensionVersion")
         }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
         var states: [String: (SessionStatus, Bool, Date)] = [:]
         var shownElsewhere: Set<String> = []
+        // The running copy of the desktop app signed in to this account: its cloud Code sessions are that
+        // copy's sessions, listed while it runs, as its sessions on disk are.
+        let account = p.account ?? ""
+        let copies = runningDesktopFolders()
+        let cloudCopy = account.isEmpty ? nil : copies.sorted().first { folder in
+            var labels = desktopWatcher?.accountsOfCopies(usingFolder: folder) ?? []
+            if labels.isEmpty, let known = accounts.byDataDir[folder] { labels = [known] }
+            return labels.contains { $0 == account || $0.hasPrefix(account + " · ") }
+        }
+        let now = Date()
+        var finishedOutOfCopy: [String] = []
         let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
             guard item.id.hasPrefix("session_"), item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
                   let stamp = item.updatedAt,
                   let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
-            // A session opened in the Claude desktop app is listed from there already: one row for it.
-            if sessions.contains(where: { $0.kind != .web && ($0.url.hasSuffix(item.id) || $0.desktopKey.hasSuffix(item.id)) }) {
-                shownElsewhere.insert("web-\(item.id)")
-                return nil
-            }
             let status: SessionStatus
             switch item.status {
             case "working": status = .thinking
             case "blocked": status = .waiting
             default: status = .done
             }
+            // A session opened in the Claude desktop app is listed from there already: one row for it.
+            if let here = sessions.first(where: { $0.kind != .web && ($0.url.hasSuffix(item.id) || $0.desktopKey.hasSuffix(item.id)) }) {
+                shownElsewhere.insert("web-\(item.id)")
+                // The copy of the desktop app showing it is signed in to the account claude.ai lists it under.
+                desktopWatcher?.learnAccount(account, from: here.desktopKey.isEmpty ? here.id : here.desktopKey)
+                // A cloud session no window shows: claude.ai says how it stands (a window, when one shows
+                // it, says so itself). Finished and of no running copy, it was only listed for its work.
+                if Self.isCloudCode(here), !desktopShown.contains(here.id),
+                   here.desktopKey.isEmpty || !desktopShown.contains(here.desktopKey) {
+                    if status == .done, !inRunningCopy(here, copies) {
+                        finishedOutOfCopy.append(here.id)
+                    } else {
+                        states[here.id] = (status, item.status == "failed", date)
+                    }
+                }
+                return nil
+            }
+            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !webOpen.contains("web-\(item.id)") {
+                // Not in a tab: listed as a session of the desktop copy on this account (last 24 hours), or not at all.
+                guard let cloudCopy, now.timeIntervalSince(date) < Self.window else { return nil }
+                let id = "desktop-code-\(item.id)"
+                states[id] = (status, item.status == "failed", date)
+                return ScannedSession(
+                    id: id,
+                    title: title.isEmpty ? "New session" : title,
+                    titleSource: title.isEmpty ? .placeholder : .claude,
+                    lastActivity: date,
+                    account: account,
+                    sourceOverride: "Claude app",
+                    url: "claude://claude.ai/epitaxy/\(item.id)",
+                    dataDir: cloudCopy
+                )
+            }
             states["web-\(item.id)"] = (status, item.status == "failed", date)
             webCodeHeard["web-\(item.id)"] = Date()
-            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return ScannedSession(
                 id: "web-\(item.id)",
                 title: title.isEmpty ? "New session" : title,
@@ -610,7 +752,24 @@ final class SessionStore: ObservableObject {
             )
         }
         if !shownElsewhere.isEmpty { sessions.removeAll { shownElsewhere.contains($0.id) } }
+        for id in finishedOutOfCopy { close(id, at: now) }
         merge(found)
+
+        // A cloud session claude.ai no longer lists, however old, was deleted or archived: it leaves, pin
+        // and all, unless a window of the desktop app shows it this moment. (Only from a whole list: one
+        // page of it may leave some out. One that only got old leaves the way the others do, keeping its pin.)
+        if !account.isEmpty, p.complete == true, let all = p.allIds {
+            let ids = Set(all.map { "desktop-code-\($0)" })
+            let gone = Set(sessions.lazy.filter { s in
+                s.id.hasPrefix("desktop-code-session_") && !ids.contains(s.id) && !self.desktopShown.contains(s.id)
+                    && (s.account == account || s.account.hasPrefix(account + " · "))
+            }.map(\.id))
+            if !gone.isEmpty {
+                sessions.removeAll { gone.contains($0.id) }
+                for id in gone { savedPins[Self.pinKey(id)] = nil }
+                scheduleSave()
+            }
+        }
 
         var list = sessions
         var notices: [Session] = []
@@ -659,6 +818,7 @@ final class SessionStore: ObservableObject {
         } else {
             s = Session(id: id, title: "", cwd: p.cwd ?? "", appBundle: "", termProgram: "",
                         status: .thinking, since: now, lastUpdate: now)
+            s.pinned = takePin(id)
         }
         if hooked { fill(&s, from: p, headers: headers) }
 
@@ -686,7 +846,7 @@ final class SessionStore: ObservableObject {
         if s.termProgram.isEmpty, let t = headers["x-term-program"], !t.isEmpty { s.termProgram = t }
         if let e = headers["x-entrypoint"], !e.isEmpty { s.entrypoint = e }
         if let path = p.transcriptPath, let range = path.range(of: "/projects/", options: .backwards) {
-            s.configDir = String(path[..<range.lowerBound])
+            s.configDir = Profiles.shared.saw(.cli, String(path[..<range.lowerBound]))
             if s.account.isEmpty { s.account = accounts.byConfigDir[s.configDir] ?? "" }
         }
     }
@@ -763,14 +923,17 @@ final class SessionStore: ObservableObject {
 
     // MARK: - Sessions found on this Mac or listed by the extension
 
-    /// Adds sessions that aren't listed yet (as finished) and refreshes the title and account of those that are.
+    /// Adds sessions that are open but not listed yet (as finished), and refreshes the title and account of
+    /// those that are. What is not open is not added: see the test where new rows are made.
     /// At launch, a session Claude Code reports as working is listed as "Thinking" straight away;
     /// after that, its hooks are the ones that say when it starts and stops.
     func merge(_ found: [ScannedSession], atLaunch: Bool = false) {
         let now = Date()
         var list = sessions
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let copies = runningDesktopFolders()
         for f in found {
-            guard now.timeIntervalSince(f.lastActivity) < Self.window else { continue }
+            if let until = closing[f.id], now < until { continue }
             if let at = dismissed[f.id] {
                 if f.lastActivity <= at { continue }
                 dismissed[f.id] = nil // active again since it was removed
@@ -799,8 +962,23 @@ final class SessionStore: ObservableObject {
                 }
                 list[i] = s
             } else {
+                // Only what is open is listed: a running process, a window or a tab showing it.
+                // (The desktop app counts as open on all its sessions of the last 24 hours while it runs.)
+                let inCopy = !f.dataDir.isEmpty && copies.contains(f.dataDir) && now.timeIntervalSince(f.lastActivity) < Self.window
+                guard inCopy || live.contains(f.id) || webOpen.contains(f.id) || desktopShown.contains(f.id)
+                        || (!f.desktopKey.isEmpty && desktopShown.contains(f.desktopKey)) else { continue }
                 var s = Session(id: f.id, title: f.title, cwd: f.cwd, appBundle: "", termProgram: "",
                                 status: .done, since: f.lastActivity, lastUpdate: f.lastActivity)
+                s.pinned = takePin(f.id)
+                // A window of the app showing it was listed first, under the window's key: this row is it.
+                if !f.desktopKey.isEmpty, let w = list.firstIndex(where: { $0.id == f.desktopKey }) {
+                    let window = list.remove(at: w)
+                    s.pinned = s.pinned || window.pinned
+                    s.status = window.status
+                    s.since = window.since
+                    s.lastUpdate = window.lastUpdate
+                    s.unseen = window.unseen
+                }
                 s.titleSource = f.titleSource
                 s.entrypoint = f.entrypoint
                 s.url = f.url
@@ -820,8 +998,11 @@ final class SessionStore: ObservableObject {
         if atLaunch { wereThinking = [] }
         Self.dropWindowTwins(&list)
         // Chats seen in a desktop app window learn their account once the accounts are known.
+        // (A copy whose account is known from what it shows says better than its folder, which two copies
+        // signed in to different accounts can share.)
         for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
-            if let label = accounts.byDataDir[list[i].dataDir], !label.isEmpty { list[i].account = label }
+            if let label = desktopWatcher?.account(of: list[i].id) ?? accounts.byDataDir[list[i].dataDir],
+               !label.isEmpty { list[i].account = label }
         }
         let result = sorted(list)
         if result != sessions { sessions = result }
@@ -836,6 +1017,7 @@ final class SessionStore: ObservableObject {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         var list = sessions
         list[i].pinned.toggle()
+        savedPins[Self.pinKey(id)] = nil
         sessions = sorted(list)
     }
 
@@ -856,36 +1038,195 @@ final class SessionStore: ObservableObject {
         saveNow()
     }
 
-    /// A session that ended. Claude Code may still write the end into the session's file just after the
-    /// hook, which would count as new activity for the scan of those files; a few seconds' grace covers it.
+    /// A session that ended. Its process may run a moment past its SessionEnd hook, and a look at the
+    /// disk then would list it again: for a few seconds it is not read back in.
     private func close(_ id: String, at now: Date) {
-        guard sessions.contains(where: { $0.id == id }) else { return }
-        dismissed[id] = now.addingTimeInterval(10)
+        guard let s = sessions.first(where: { $0.id == id }) else { return }
+        keepPins(of: [s])
+        closing = closing.filter { $0.value > now }
+        closing[id] = now.addingTimeInterval(10)
         sessions.removeAll { $0.id == id }
-        saveNow()
     }
 
     /// Every few seconds: a Claude Code session whose process was running and is gone has ended, even if
     /// its SessionEnd hook never came (closing its tab in an editor such as Cursor or VS Code stops the
     /// process without it). It is closed like an ended one. Only sessions seen running while Juggle is open.
-    private func watchExits() {
-        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+    /// Returns whether the set of running sessions changed.
+    @discardableResult
+    private func watchExits() -> Bool {
+        let found = liveSessions(in: HistoryScanner.configDirs())
+        let live = Set(found.map(\.id))
         let now = Date()
         for id in running.subtracting(live) { ended(id, at: now) }
+        let changed = live != running
         running = live
+        // Each running process gets an exit watch, so its row goes the moment it ends, not at the next look.
+        for (_, pid) in found where exitSources[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.exitSources[pid]?.cancel()
+                self.exitSources[pid] = nil
+                // (Whichever session the process had by then: `/clear` starts a new one in the same process.)
+                self.watchExits()
+            }
+            exitSources[pid] = source
+            source.resume()
+        }
+        for (pid, source) in exitSources where !found.contains(where: { $0.pid == pid }) && kill(pid, 0) != 0 {
+            source.cancel()
+            exitSources[pid] = nil
+        }
+        return changed
     }
 
-    /// A session whose tab or process is gone: it leaves the list (see `close`). A pinned one stays,
-    /// finished, and quietly: it was closed, it didn't finish a task.
+    /// A session whose tab or process is gone: it leaves the list (see `close`), pinned or not. One that a
+    /// window of the desktop app still shows is open there: it stays, finished, until the window moves on.
     private func ended(_ id: String, at now: Date) {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
-        guard sessions[i].pinned else { return close(id, at: now) }
-        guard sessions[i].status != .done else { return }
+        let s = sessions[i]
+        guard desktopShown.contains(s.id) || (!s.desktopKey.isEmpty && desktopShown.contains(s.desktopKey))
+                || inRunningCopy(s, runningDesktopFolders()) else {
+            return close(id, at: now)
+        }
+        guard s.status != .done else { return }
         var list = sessions
         list[i].status = .done
         list[i].since = now
         sessions = sorted(list)
         scheduleSave()
+    }
+
+    /// Watches every known profile's folder of running sessions and folders of session records.
+    private func watchProfileFolders(lookAgain: Bool = true) {
+        // Each profile's session folders, those that exist (the watch skips the others). One made later is
+        // watched from the next look, within a minute; meanwhile hooks and the app's windows tell of its
+        // sessions. (Watching the profile itself until then would mean every file the app writes, caches
+        // and all.)
+        let cli = HistoryScanner.configDirs().map { $0 + "/sessions" }
+        let desktop = Profiles.shared.desktopFolders().flatMap {
+            [$0 + "/claude-code-sessions", $0 + "/local-agent-mode-sessions"]
+        }
+        // Folders that started being watched may have changed before, and a change made while one watch
+        // gave way to the next was seen by neither: look again.
+        if folderWatch.watch(cli + desktop), lookAgain { history.rescanSoon(after: 0.3) }
+    }
+
+    /// The data folders (real paths) of the desktop app's copies running now.
+    private func runningDesktopFolders() -> Set<String> {
+        if let copyFolders { return copyFolders }
+        let folders = Set(DesktopWatcher.runningCopyFolders())
+        copyFolders = folders
+        return folders
+    }
+
+    /// A session of the desktop app is listed while the copy it belongs to runs: every session of that
+    /// copy active in the last 24 hours, whichever its windows show.
+    private func inRunningCopy(_ s: Session, _ folders: Set<String>) -> Bool {
+        s.kind == .desktop && !s.dataDir.isEmpty && folders.contains(s.dataDir)
+    }
+
+    /// A copy of the desktop app quit: its sessions leave the list (a Code session whose process still runs
+    /// stays until that ends). A copy that started: its sessions are read now.
+    private func desktopCopiesChanged() {
+        copyFolders = nil // (read again below; a copy on a folder never seen before is learned there)
+        checkSharedFolders()
+        history.rescanSoon(after: 0.3)
+        let folders = runningDesktopFolders()
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let gone = sessions.filter { $0.kind == .desktop && !$0.dataDir.isEmpty && !folders.contains($0.dataDir) && !live.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        keepPins(of: gone)
+        let ids = Set(gone.map(\.id))
+        sessions.removeAll { ids.contains($0.id) }
+    }
+
+    /// Closed sessions that were pinned: the pin waits for the session to open again.
+    private func keepPins(of closed: [Session]) {
+        for s in closed where s.pinned { savedPins[Self.pinKey(s.id)] = Date() }
+    }
+
+    /// The Chrome extension's list of what claude.ai tabs show. A chat or Code session no tab shows any more
+    /// was closed; one a tab shows is open, and listed.
+    private func applyWebOpen(_ p: HookPayload) {
+        if let v = p.extensionVersion, v != extensionVersion {
+            extensionVersion = v
+            UserDefaults.standard.set(v, forKey: "chromeExtensionVersion")
+        }
+        let instance = p.instance ?? ""
+        let takenAt = p.takenAt ?? 0
+        // (Reports can cross on the way: an older one than the last heard from this copy is old news.)
+        if let before = webOpenBy[instance], takenAt < before.takenAt { return }
+        let chats = (p.chats ?? []).filter { $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } }
+        let code = (p.code ?? []).filter { $0.hasPrefix("session_") && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" } }
+        webOpenBy[instance] = (Set(chats.map { "web-\($0)" } + code.map { "web-\($0)" }), Date(), takenAt)
+        followWebOpen(newChats: chats)
+    }
+
+    /// What Chrome's tabs show, across every copy of the extension heard from lately (one per Chrome profile):
+    /// web rows no tab shows leave, chats a tab shows are listed.
+    private func followWebOpen(newChats chats: [String] = []) {
+        let now = Date()
+        // A copy not heard from for 90 seconds (its Chrome profile closed, Chrome quit) shows nothing.
+        webOpenBy = webOpenBy.filter { now.timeIntervalSince($0.value.heard) < 90 }
+        let open = webOpenBy.values.reduce(into: Set<String>()) { $0.formUnion($1.open) }
+        let codeChanged = open.filter { $0.hasPrefix("web-session_") } != webOpen.filter { $0.hasPrefix("web-session_") }
+        webOpen = open
+        var list = sessions
+        let closed = list.filter { $0.kind == .web && !open.contains($0.id) }
+        keepPins(of: closed)
+        for s in closed { closedChats[s.id] = s }
+        if closedChats.count > 200 { closedChats = closedChats.filter { now.timeIntervalSince($0.value.lastUpdate) < Self.window } }
+        list.removeAll { $0.kind == .web && !open.contains($0.id) }
+        // A chat whose tab is open but quiet (Juggle just started, the Mac woke): listed now, as it was when
+        // last seen if it was, else named by its page in a moment. (Open in the desktop app too, it has its row
+        // there: one row per chat.)
+        for chat in chats where open.contains("web-\(chat)")
+            && !list.contains(where: { $0.id == "web-\(chat)" || $0.id == "desktop-\(chat)" })
+            && dismissed["web-\(chat)"] == nil {
+            var s = closedChats.removeValue(forKey: "web-\(chat)")
+                ?? Session(id: "web-\(chat)", title: "New chat", cwd: "", appBundle: "", termProgram: "",
+                           status: .done, since: now, lastUpdate: now)
+            s.status = s.status == .thinking ? .done : s.status
+            s.sourceOverride = "Chrome"
+            s.url = "https://claude.ai/chat/\(chat)"
+            s.pinned = takePin(s.id)
+            list.append(s)
+        }
+        let result = sorted(list)
+        if result != sessions { sessions = result }
+        if codeChanged, let last = lastWebCode { mergeWebCode(last) }
+    }
+
+    /// What the desktop app's windows show now (their keys). A session no window shows any more was closed
+    /// there, unless its Claude Code process still runs (it is still working: it goes when that ends).
+    func desktopShows(_ keys: Set<String>) {
+        guard keys != desktopShown else { return }
+        let left = desktopShown.subtracting(keys)
+        let new = !keys.subtracting(desktopShown).isEmpty
+        desktopShown = keys
+        if new { history.rescanSoon() } // the app's own record of a session that just showed up
+        guard !left.isEmpty else { return }
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let copies = runningDesktopFolders()
+        let gone = sessions.filter { s in
+            if inRunningCopy(s, copies) { return false } // listed while its copy runs, shown or not
+            let shownBefore = left.contains(s.id) || (!s.desktopKey.isEmpty && left.contains(s.desktopKey))
+            let shownNow = keys.contains(s.id) || (!s.desktopKey.isEmpty && keys.contains(s.desktopKey))
+            // A Code session in the cloud that is still working or asking: claude.ai keeps saying how it
+            // goes (see `mergeWebCode`), and it stays until it settles.
+            let cloudBusy = Self.isCloudCode(s) && s.status != .done
+            return shownBefore && !shownNow && !live.contains(s.id) && !cloudBusy
+        }
+        guard !gone.isEmpty else { return }
+        keepPins(of: gone)
+        sessions.removeAll { s in gone.contains { $0.id == s.id } }
+        scheduleSave()
+    }
+
+    /// A Claude Code session running in the cloud, seen in a window of the desktop app.
+    private static func isCloudCode(_ s: Session) -> Bool {
+        s.id.hasPrefix("desktop-code-session_") || s.desktopKey.hasPrefix("desktop-code-session_")
     }
 
     /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
@@ -899,12 +1240,15 @@ final class SessionStore: ObservableObject {
 
     func saveDesktopDebugSnapshot() { desktopWatcher?.saveDebugSnapshot() }
 
-    func removeAll(where shouldRemove: (Session) -> Bool) { sessions.removeAll(where: shouldRemove) }
+    func removeAll(where shouldRemove: (Session) -> Bool) {
+        keepPins(of: sessions.filter(shouldRemove))
+        sessions.removeAll(where: shouldRemove)
+    }
 
     /// Status from a watcher inside this app (the Claude desktop app watcher).
     /// `seen`: that window is in front, so the user is looking at the session.
     func applyExternal(id: String, status: SessionStatus, title: String, url: String, source: String,
-                       dataDir: String = "", seen: Bool = false) {
+                       dataDir: String = "", account: String? = nil, seen: Bool = false) {
         // A Code session in the desktop app is usually listed already, from its hooks or from the app's own
         // records on disk. Then the window only adds what it knows (how to bring it forward), not a second row.
         let prefix = "desktop-code-"
@@ -950,7 +1294,7 @@ final class SessionStore: ObservableObject {
             s.sourceOverride = source
             if !dataDir.isEmpty {
                 s.dataDir = dataDir
-                s.account = self.accounts.byDataDir[dataDir] ?? s.account
+                s.account = account ?? self.accounts.byDataDir[dataDir] ?? s.account
             }
         }
         // The same chat or Code session listed from claude.ai in Chrome ("web-<id>") is this row now.
@@ -996,16 +1340,26 @@ final class SessionStore: ObservableObject {
         if result != sessions { sessions = result }
     }
 
-    /// Every 30 seconds: drop what's older than 24 hours, and settle web chats that stopped reporting.
+    /// Every 30 seconds: drop desktop sessions past 24 hours, follow what Chrome's tabs show (a Chrome
+    /// profile gone quiet shows nothing), settle sessions that stopped reporting, forget old removals and pins.
     private func tidy() {
+        followWebOpen() // (a Chrome profile or Chrome itself may have gone quiet)
         let now = Date()
-        var list = sessions.filter {
-            $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window
-        }
-        // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
-        // the chat isn't running any more as far as we can tell.
-        // (A Claude Code session on the web is listed with its state every half minute: it is current
-        // for as long as that list keeps coming.)
+        // Open sessions stay, however old. Chrome says what its tabs show every half minute: when that stops
+        // (Chrome quit, the extension gone), its tabs are closed as far as Juggle can tell.
+        var list = sessions
+        // Desktop app sessions are listed for 24 hours after their last activity (while their copy runs).
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let stale = Set(list.lazy.filter { s in s.kind == .desktop && !s.dataDir.isEmpty && s.status == .done
+            && !live.contains(s.id) && now.timeIntervalSince(s.lastUpdate) > Self.window
+            && !self.desktopShown.contains(s.id) && (s.desktopKey.isEmpty || !self.desktopShown.contains(s.desktopKey))
+        }.map(\.id))
+        keepPins(of: list.filter { stale.contains($0.id) })
+        list.removeAll { stale.contains($0.id) }
+
+        // A claude.ai tab repeats its status while Claude works. If it goes quiet, the chat isn't working
+        // any more as far as we can tell. (A Code session on the web is listed with its state every half
+        // minute: it is current for as long as that list keeps coming.)
         for i in list.indices where list[i].kind == .web && list[i].status != .done
             && now.timeIntervalSince(list[i].lastUpdate) > 150
             && now.timeIntervalSince(webCodeHeard[list[i].id] ?? .distantPast) > 150 {
@@ -1020,6 +1374,7 @@ final class SessionStore: ObservableObject {
         }
         let result = sorted(list)
         if result != sessions { sessions = result }
+        savedPins = savedPins.filter { now.timeIntervalSince($0.value) < Self.pinsWait }
         let before = dismissed.count
         dismissed = dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
         if dismissed.count != before { scheduleSave() }
@@ -1032,6 +1387,8 @@ final class SessionStore: ObservableObject {
         let now = Date()
         var list = sessions
         let ids = Set(items.map(\.id))
+        let gone = list.filter { $0.id.hasPrefix(ChatGPTWatcher.idPrefix) && !ids.contains($0.id) }
+        keepPins(of: gone) // (a pin waits for the chat to come back, as for every other session)
         list.removeAll { $0.id.hasPrefix(ChatGPTWatcher.idPrefix) && !ids.contains($0.id) }
         for item in items {
             let status: SessionStatus = item.thinking ? .thinking : .done
@@ -1055,6 +1412,7 @@ final class SessionStore: ObservableObject {
                 s.titleSource = .claude
                 s.url = item.url
                 s.sourceOverride = item.source
+                s.pinned = takePin(item.id)
                 list.append(s)
             }
         }
@@ -1083,10 +1441,16 @@ final class SessionStore: ObservableObject {
     private struct Saved: Codable {
         var sessions: [Session]
         var dismissed: [String: Date]
+        /// Pinned sessions, open or not (a pin waits for its session to open again). Optional for older lists.
+        var pins: [String]?
+        /// When each pin of a closed session started waiting. Optional for older lists.
+        var pinsWaiting: [String: Date]?
 
-        init(sessions: [Session], dismissed: [String: Date]) {
+        init(sessions: [Session], dismissed: [String: Date], pins: [String], pinsWaiting: [String: Date]) {
             self.sessions = sessions
             self.dismissed = dismissed
+            self.pins = pins
+            self.pinsWaiting = pinsWaiting
         }
 
         /// One session this build cannot read (written by a newer one, say) costs that session, not
@@ -1095,6 +1459,8 @@ final class SessionStore: ObservableObject {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             sessions = try container.decode([Lenient].self, forKey: .sessions).compactMap(\.session)
             dismissed = (try? container.decode([String: Date].self, forKey: .dismissed)) ?? [:]
+            pins = try? container.decode([String].self, forKey: .pins)
+            pinsWaiting = try? container.decode([String: Date].self, forKey: .pinsWaiting)
         }
 
         private struct Lenient: Decodable {
@@ -1104,8 +1470,7 @@ final class SessionStore: ObservableObject {
     }
 
     private static var stateURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Juggle/state.json")
+        Config.dataFolder.appendingPathComponent("state.json")
     }
 
     private func load() {
@@ -1118,9 +1483,28 @@ final class SessionStore: ObservableObject {
         }
         let now = Date()
         dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
-        var list = saved.sessions.filter {
-            ($0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window) && !$0.id.hasPrefix("chrome-")
+        // Only what is open now is listed. A Claude Code process that still runs is known at once; a window of
+        // the desktop app or a Chrome tab says so in a moment, and its session comes back then.
+        for id in (saved.pins ?? []) + saved.sessions.filter(\.pinned).map(\.id) {
+            let key = Self.pinKey(id)
+            let since = saved.pinsWaiting?[key] ?? now
+            if now.timeIntervalSince(since) < Self.pinsWait { savedPins[key] = since }
         }
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        running = live
+        let copies = runningDesktopFolders()
+        // Folders are known by their real path (a list saved before that may name a link): first, so the
+        // test below compares like with like.
+        var all = saved.sessions
+        for i in all.indices {
+            if !all[i].dataDir.isEmpty { all[i].dataDir = Profiles.real(all[i].dataDir) }
+            if !all[i].configDir.isEmpty { all[i].configDir = Profiles.real(all[i].configDir) }
+        }
+        var list = all.filter {
+            !$0.id.hasPrefix("chrome-") && (live.contains($0.id)
+                || inRunningCopy($0, copies) && now.timeIntervalSince($0.lastUpdate) < Self.window)
+        }
+        for s in list where s.pinned { savedPins[Self.pinKey(s.id)] = nil }
         // We can't know what kept running while Juggle was closed; a running session says so with its next step.
         for i in list.indices where list[i].status == .thinking {
             wereThinking.insert(list[i].id)
@@ -1142,7 +1526,8 @@ final class SessionStore: ObservableObject {
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        let saved = Saved(sessions: sessions, dismissed: dismissed)
+        let pins = Set(savedPins.keys).union(sessions.filter(\.pinned).map { Self.pinKey($0.id) })
+        let saved = Saved(sessions: sessions, dismissed: dismissed, pins: pins.sorted(), pinsWaiting: savedPins)
         guard let data = try? JSONEncoder().encode(saved) else { return }
         let url = Self.stateURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
@@ -1169,7 +1554,8 @@ final class SessionStore: ObservableObject {
             // account); if that window moved on and there's a single copy, its link reopens it.
             let key = s.desktopKey.isEmpty ? s.id : s.desktopKey
             if desktopWatcher?.focus(sessionID: key) == true { return }
-            openDesktopLink(s.url, dataDir: s.dataDir)
+            // The window moved on: open it again in the copy that showed it (copies can share a data folder).
+            openDesktopLink(s.url, dataDir: s.dataDir, copy: desktopWatcher?.copy(showing: key))
             return
         }
         if s.kind == .web {
@@ -1230,23 +1616,30 @@ final class SessionStore: ObservableObject {
     /// Brings forward the copy of the Claude desktop app that uses this data folder, or starts it.
     private func openDesktopApp(dataDir: String) {
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
-        if let app = copies.first(where: { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir })
+        let folder = Profiles.real(dataDir)
+        // Folders are compared by real path: a copy started on a link to this folder uses it too.
+        if let app = copies.first(where: { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == folder })
             ?? (dataDir.isEmpty ? copies.first : nil) {
             app.activate(options: [.activateAllWindows])
             return
         }
-        if dataDir.isEmpty || dataDir == DesktopWatcher.defaultDataDir {
+        // No copy uses it: start one on it. (A plain `open` would bring forward whichever copy runs.)
+        if dataDir.isEmpty, copies.isEmpty {
             run("/usr/bin/open", ["-b", DesktopWatcher.bundleID])
+        } else if dataDir.isEmpty || folder == Profiles.defaultDesktop {
+            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID])
         } else {
-            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID, "--args", "--user-data-dir=\(dataDir)"])
+            let path = Profiles.shared.launchPath(ofDesktop: folder)
+            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID, "--args", "--user-data-dir=\(path)"])
         }
     }
 
     /// Opens a claude:// link in the copy of the desktop app that uses this data folder.
-    private func openDesktopLink(_ link: String, dataDir: String) {
+    private func openDesktopLink(_ link: String, dataDir: String, copy: pid_t? = nil) {
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
-        let target = copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir }
-        if !dataDir.isEmpty, target == nil, !(copies.isEmpty && dataDir == DesktopWatcher.defaultDataDir) {
+        let target = copies.first { $0.processIdentifier == copy }
+            ?? copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == Profiles.real(dataDir) }
+        if !dataDir.isEmpty, target == nil, !(copies.isEmpty && Profiles.real(dataDir) == Profiles.defaultDesktop) {
             // The session's copy of the app isn't running (and a link would go to another copy): start it.
             openDesktopApp(dataDir: dataDir)
             return
@@ -1278,7 +1671,7 @@ final class SessionStore: ObservableObject {
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = json["sessionId"] as? String,
                       let pid = (json["pid"] as? NSNumber)?.int32Value,
-                      kill(pid, 0) == 0 else { continue }
+                      Profiles.runsSession(json) else { continue }
                 found.append((id, pid))
             }
         }
@@ -1404,8 +1797,7 @@ final class SessionStore: ObservableObject {
         var lines = ["#!/bin/zsh"]
         if !s.cwd.isEmpty { lines.append("cd \(quoted(s.cwd)) 2>/dev/null") }
         // The account is chosen by the config folder; the default folder means the variable is not set.
-        let defaultDir = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
-        let account = !s.configDir.isEmpty && s.configDir != defaultDir
+        let account = !s.configDir.isEmpty && Profiles.real(s.configDir) != Profiles.defaultCLI
             ? "export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))" : "unset CLAUDE_CONFIG_DIR"
         // The program by its path where we can find it; else `command claude`, which skips aliases and
         // functions. Run through a login zsh, so it has the PATH and settings of their terminal.

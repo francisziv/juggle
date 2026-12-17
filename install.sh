@@ -15,42 +15,16 @@ if ! command -v swift >/dev/null 2>&1; then
   echo "Swift isn't installed. Run: xcode-select --install   (then run bash install.sh again)" >&2; exit 1
 fi
 
-echo "1/4 Building…"
-swift build -c release
+echo "1/3 Building the app into ~/Applications…"
+bash scripts/bundle.sh "$APP"
 
-echo "2/4 Installing the app to ~/Applications…"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-# (Put in place in one step: a copy written over the running app could take it down mid-save.)
-cp .build/release/Juggle "$APP/Contents/MacOS/Juggle.new"
-mv -f "$APP/Contents/MacOS/Juggle.new" "$APP/Contents/MacOS/Juggle"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cat > "$APP/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Juggle</string>
-  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleExecutable</key><string>Juggle</string>
-  <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Juggle brings the right Chrome tab, terminal tab or Claude window to the front when you click a session.</string>
-</dict>
-</plist>
-PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
-touch "$APP" # so Finder and System Settings pick up the icon
-
-echo "3/4 Connecting Claude Code hooks…"
+echo "2/3 Connecting Claude Code hooks…"
 mkdir -p "$HOME/.claude/hooks"
 cp scripts/sessions-hook.sh "$HOME/.claude/hooks/sessions-hook.sh"
 chmod +x "$HOME/.claude/hooks/sessions-hook.sh"
 python3 scripts/add_hooks.py
 
-echo "4/4 Starting…"
+echo "3/3 Starting…"
 pkill -x Juggle >/dev/null 2>&1 || true
 # Wait until the old copy has really quit; otherwise "open" just points at the copy that is closing.
 for _ in $(seq 1 25); do

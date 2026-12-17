@@ -51,7 +51,7 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
         if let area { removeTrackingArea(area) }
         let a = NSTrackingArea(
             rect: bounds.insetBy(dx: hoverInset, dy: hoverInset),
-            options: [.mouseEnteredAndExited, .activeAlways],
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -68,6 +68,9 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
         super.mouseExited(with: event)
         onHover?(false)
     }
+
+    /// AppKit asking for the pointer to be set again gets Juggle's, not its own arrow.
+    override func cursorUpdate(with event: NSEvent) { Pointer.refresh() }
 }
 
 /// What Juggle keeps on screen.
@@ -229,6 +232,10 @@ final class PanelController: ObservableObject {
             p.hidesOnDeactivate = false
             p.isMovable = false
             p.appearance = NSAppearance(named: .darkAqua)
+            // The pointer over Juggle is Juggle's to set (see `Pointer`): the window's own pointer areas,
+            // which say "arrow" wherever no view asks for another, would take it back each time
+            // something under the mouse is drawn again, and the pointer would flicker.
+            p.disableCursorRects()
             return p
         }
         // A little larger than the button: the "unseen" count sits on its rim and reaches past it.
@@ -271,7 +278,7 @@ final class PanelController: ObservableObject {
         listPanel.contentView = stage
         listView = listHost
 
-        let toastHost = NSHostingView(rootView: ToastWindowView(model: toast))
+        let toastHost = HoverHostingView(rootView: ToastWindowView(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
         toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }
@@ -452,7 +459,8 @@ final class PanelController: ObservableObject {
         expanded = value
         if !value { overList = false }
         switch style {
-        case .button: value ? openButtonList() : closeButtonList(animated: animated)
+        case .button:
+            if value { openButtonList() } else { closeButtonList(animated: animated) }
         case .strip: setStripOpen(value, animated: animated)
         }
     }
@@ -622,6 +630,7 @@ final class PanelController: ObservableObject {
         let sizes = store.groupSizes, loose = store.looseCount
         var rest = Metrics.header + Metrics.search + Metrics.bottom
         if store.desktopNeedsPermission { rest += Metrics.cardTop + Metrics.card }
+        if store.sharedFolder != nil { rest += Metrics.cardTop + Metrics.card }
         var scroll = Metrics.sessionsHeight(sizes, loose: loose, room: room - rest)
         let waiting = store.sessions.filter { $0.status == .waiting }.map { ($0.id, rowTop(of: $0.id)) }
         func hidden(_ top: CGFloat?) -> Bool { top.map { $0 + Metrics.row > scroll } ?? true }
@@ -1090,7 +1099,9 @@ enum Metrics {
     static let searchField: CGFloat = 32
     /// The search box and the gap under it.
     static let search: CGFloat = searchField + 4
-    static let groupLabel: CGFloat = 26
+    /// A group's header: taller than its text, which sits at its foot, so a label is nearer its own rows
+    /// than the rows above it (25.5 pt of air above, 14 below, rows 19.5 apart) and reads as theirs.
+    static let groupLabel: CGFloat = 32
     static let row: CGFloat = 48
     /// Corner radius of what lies on the list (a row's plate, the search box, a card): half a row, so a
     /// plate's ends run round its symbol at the same distance all the way (`inner` + half a `symbol`).

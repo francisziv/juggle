@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""End-to-end tests: run the built Juggle in a throwaway home folder and drive it the way Claude does.
+
+Juggle is started with JUGGLE_HOME (a new, empty home) and JUGGLE_PORT (a free port), so it runs beside
+the user's own Juggle without touching its list. Each scenario sends what Claude Code's hooks or the
+Chrome extension send, or writes what Claude Code writes, and reads the list Juggle saves.
+
+Usage: python3 scripts/e2e.py [path to the Juggle binary]   (default: .build/release/Juggle)
+"""
+
+import json
+import os
+import random
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, ".build/release/Juggle")
+WAIT = 6.0  # seconds a change may take to show in the saved list
+
+
+def free_port():
+    # Below the range the system hands out for outgoing connections (49152 and up): a port from there,
+    # free when checked, can be taken by any app's connection before Juggle listens on it.
+    while True:
+        port = random.randint(20000, 48999)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+
+
+class Juggle:
+    def __init__(self):
+        self.home = tempfile.mkdtemp(prefix="juggle-e2e-")
+        self.claude = os.path.join(self.home, ".claude")
+        for sub in ("projects", "sessions"):
+            os.makedirs(os.path.join(self.claude, sub))
+        self.state = os.path.join(self.home, "Library/Application Support/Juggle/state.json")
+        self.children = []
+        self.log = os.path.join(self.home, "juggle.log")
+        self.port = free_port()
+        env = dict(os.environ, JUGGLE_HOME=self.home, JUGGLE_PORT=str(self.port))
+        with open(self.log, "w") as log:
+            self.app = subprocess.Popen([BINARY], env=env, stdout=log, stderr=log)
+        deadline = time.time() + 20
+        while time.time() < deadline and self.app.poll() is None:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        with open(self.log) as f:
+            output = f.read()[-2000:]
+        code = self.app.poll()
+        self.stop()
+        raise SystemExit(f"Juggle did not start listening on port {self.port} (exit code {code}):\n{output}")
+
+    def stop(self):
+        for c in self.children:
+            if c.poll() is None:
+                c.kill()
+        if self.app.poll() is None:
+            self.app.send_signal(signal.SIGTERM)  # (it quits the ordinary way, saving its list)
+            try:
+                self.app.wait(5)
+            except subprocess.TimeoutExpired:
+                self.app.kill()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def post(self, payload, ours=True):
+        headers = {"Content-Type": "application/json"}
+        if ours:
+            headers["X-Juggle"] = "1"
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/event", json.dumps(payload).encode(), headers)
+        try:
+            with urllib.request.urlopen(req, timeout=3) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def rows(self):
+        try:
+            with open(self.state) as f:
+                return {s["id"]: s for s in json.load(f).get("sessions", [])}
+        except (OSError, ValueError):
+            return {}
+
+    def wait_for(self, what, test):
+        deadline = time.time() + WAIT
+        while time.time() < deadline:
+            if test(self.rows()):
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"{what} (rows: {sorted(self.rows())})")
+
+    def running_claude(self, session_id, first_message="e2e", cwd="/tmp/juggle-e2e"):
+        """A process standing in for a running `claude`, with the files Claude Code keeps for it."""
+        # (A link named `claude`: Juggle checks that a session's process is Claude Code, by its name.)
+        link = os.path.join(self.home, "bin", "claude")
+        if not os.path.exists(link):
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.symlink("/bin/sleep", link)
+        child = subprocess.Popen([link, "600"])
+        self.children.append(child)
+        project = os.path.join(self.claude, "projects", cwd.replace("/", "-"))
+        os.makedirs(project, exist_ok=True)
+        transcript = os.path.join(project, session_id + ".jsonl")
+        with open(transcript, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": first_message}, "cwd": cwd,
+                                "sessionId": session_id, "entrypoint": "cli"}) + "\n")
+        with open(os.path.join(self.claude, "sessions", f"{child.pid}.json"), "w") as f:
+            json.dump({"pid": child.pid, "sessionId": session_id, "cwd": cwd, "startedAt": int(time.time() * 1000)}, f)
+        return child, transcript
+
+
+def hook(event, session_id, transcript, **extra):
+    return dict(hook_event_name=event, session_id=session_id, cwd="/tmp/juggle-e2e", transcript_path=transcript, **extra)
+
+
+def test_cli_session_follows_its_hooks_and_leaves_when_its_process_ends(j):
+    sid = "e2e00000-0000-4000-8000-000000000001"
+    child, transcript = j.running_claude(sid, first_message="Make the e2e test pass")
+    assert j.post(hook("SessionStart", sid, transcript)) == 200
+    j.wait_for("a started session is listed", lambda r: sid in r)
+    j.post(hook("UserPromptSubmit", sid, transcript, prompt="Make the e2e test pass"))
+    j.wait_for("a prompt makes it think, titled by the prompt",
+               lambda r: r.get(sid, {}).get("status") == "thinking" and r[sid].get("title") == "Make the e2e test pass")
+    j.post(hook("Notification", sid, transcript, notification_type="permission_prompt"))
+    j.wait_for("a permission prompt makes it wait for you", lambda r: r.get(sid, {}).get("status") == "waiting")
+    j.post(hook("Stop", sid, transcript))
+    j.wait_for("a finished turn makes it done", lambda r: r.get(sid, {}).get("status") == "done")
+    child.kill()
+    j.wait_for("it leaves when its process ends", lambda r: sid not in r)
+
+
+def test_cli_session_without_hooks_is_found_on_disk(j):
+    sid = "e2e00000-0000-4000-8000-000000000002"
+    child, _ = j.running_claude(sid)
+    j.wait_for("a running session with no hooks is found from its files", lambda r: sid in r)
+    child.kill()
+    j.wait_for("and leaves when its process ends", lambda r: sid not in r)
+
+
+def test_session_end_closes_it(j):
+    sid = "e2e00000-0000-4000-8000-000000000003"
+    _, transcript = j.running_claude(sid)
+    j.post(hook("SessionStart", sid, transcript))
+    j.wait_for("listed", lambda r: sid in r)
+    j.post(hook("SessionEnd", sid, transcript))
+    j.wait_for("SessionEnd takes it out", lambda r: sid not in r)
+
+
+def test_chat_tabs_follow_the_extension(j):
+    open_chat = {"hook_event_name": "ExternalOpen", "chats": ["e2e-chat-1"], "code": [], "extension_version": "e2e"}
+    assert j.post(open_chat) == 200
+    j.wait_for("a chat open in a tab is listed", lambda r: any("e2e-chat-1" in k for k in r))
+    j.post({"hook_event_name": "ExternalOpen", "chats": [], "code": [], "extension_version": "e2e"})
+    j.wait_for("it leaves when its tab closes", lambda r: not any("e2e-chat-1" in k for k in r))
+
+
+def test_a_chat_closed_and_opened_again_is_listed_again(j):
+    def tabs(*chats):
+        return {"hook_event_name": "ExternalOpen", "chats": list(chats), "code": [], "extension_version": "e2e"}
+    j.post(tabs("e2e-chat-2"))
+    j.wait_for("listed", lambda r: "web-e2e-chat-2" in r)
+    j.post(tabs())
+    j.wait_for("gone with its tab", lambda r: "web-e2e-chat-2" not in r)
+    j.post(tabs("e2e-chat-2"))
+    j.wait_for("back when a tab shows it again", lambda r: "web-e2e-chat-2" in r)
+
+
+def test_two_chrome_profiles_keep_their_own_tabs(j):
+    def tabs(instance, at, *chats):
+        return {"hook_event_name": "ExternalOpen", "chats": list(chats), "code": [], "extension_version": "e2e",
+                "instance": instance, "taken_at": at}
+    j.post(tabs("profile-a", 1000, "e2e-chat-a"))
+    j.post(tabs("profile-b", 1000, "e2e-chat-b"))
+    j.wait_for("both profiles' chats are listed", lambda r: {"web-e2e-chat-a", "web-e2e-chat-b"} <= set(r))
+    j.post(tabs("profile-a", 900))  # an older report from profile A, arriving late
+    time.sleep(1.5)
+    assert "web-e2e-chat-a" in j.rows(), "a late, older report took a chat away"
+    j.post(tabs("profile-a", 2000))
+    j.wait_for("profile A's tab closed: only its chat leaves",
+               lambda r: "web-e2e-chat-a" not in r and "web-e2e-chat-b" in r)
+
+
+def test_requests_from_elsewhere_are_refused(j):
+    sid = "e2e00000-0000-4000-8000-000000000004"
+    assert j.post(hook("SessionStart", sid, ""), ours=False) == 403
+    time.sleep(1.5)
+    assert sid not in j.rows(), "a request without Juggle's header changed the list"
+
+
+def main():
+    if not os.access(BINARY, os.X_OK):
+        raise SystemExit(f"No Juggle binary at {BINARY}: run `swift build -c release` first")
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for test in tests:
+        j = Juggle()
+        started = time.time()
+        try:
+            test(j)
+            print(f"PASS {test.__name__} ({time.time() - started:.1f}s)")
+        except AssertionError as e:
+            failed += 1
+            print(f"FAIL {test.__name__}: {e}")
+        finally:
+            j.stop()
+    print(f"{len(tests) - failed}/{len(tests)} end-to-end tests passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
