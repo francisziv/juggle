@@ -840,7 +840,7 @@ struct SearchBox: View {
     }
 }
 
-/// The Juggle mark: balls on the figure-eight path of a juggler's cascade.
+/// The Juggle mark: balls on a three-loop knot (a trefoil), one loop up and two below.
 /// While sessions are working, one ball per working session travels along it.
 /// When nothing is working, there are no balls: only the path.
 ///
@@ -871,14 +871,17 @@ struct JuggleMark: View {
             Canvas { context, size in
                 let w = size.width, h = size.height
                 let reach = w * 0.37
-                // A lemniscate, a little taller than the classic one so the loops read at small sizes.
+                // A trefoil knot, seen from the front: its loops reach `reach` from the knot's middle, and
+                // it is centred in the frame by its height (it reaches 3 up and 2.06 down, in its own units).
                 func point(_ u: Double) -> CGPoint {
-                    let s = sin(u), c = cos(u), d = 1 + s * s
-                    return CGPoint(x: w / 2 + reach * c / d, y: h / 2 + reach * 1.7 * s * c / d)
+                    let k = Double(reach) / 3
+                    let x = sin(u) + 2 * sin(2 * u)
+                    let y = cos(u) - 2 * cos(2 * u) + 0.47
+                    return CGPoint(x: Double(w) / 2 + k * x, y: Double(h) / 2 + k * y)
                 }
                 var track = Path()
-                for i in 0...96 {
-                    let p = point(Double(i) / 96 * 2 * .pi)
+                for i in 0...240 {
+                    let p = point(Double(i) / 240 * 2 * .pi)
                     if i == 0 { track.move(to: p) } else { track.addLine(to: p) }
                 }
                 track.closeSubpath()
