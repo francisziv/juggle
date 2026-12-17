@@ -1179,8 +1179,10 @@ final class SessionStore: ObservableObject {
         if closedChats.count > 200 { closedChats = closedChats.filter { now.timeIntervalSince($0.value.lastUpdate) < Self.window } }
         list.removeAll { $0.kind == .web && !open.contains($0.id) }
         // A chat whose tab is open but quiet (Juggle just started, the Mac woke): listed now, as it was when
-        // last seen if it was, else named by its page in a moment.
-        for chat in chats where open.contains("web-\(chat)") && !list.contains(where: { $0.id == "web-\(chat)" })
+        // last seen if it was, else named by its page in a moment. (Open in the desktop app too, it has its row
+        // there: one row per chat.)
+        for chat in chats where open.contains("web-\(chat)")
+            && !list.contains(where: { $0.id == "web-\(chat)" || $0.id == "desktop-\(chat)" })
             && dismissed["web-\(chat)"] == nil {
             var s = closedChats.removeValue(forKey: "web-\(chat)")
                 ?? Session(id: "web-\(chat)", title: "New chat", cwd: "", appBundle: "", termProgram: "",

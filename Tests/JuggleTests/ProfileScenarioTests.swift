@@ -237,3 +237,25 @@ final class ClaudeCodeProcessTests: XCTestCase {
         XCTAssertFalse(Profiles.runsSession(["pid": NSNumber(value: 0), "startedAt": ms(started + 60)]))
     }
 }
+
+/// ChatGPT and Codex follow the rule every source does: only what is open is listed.
+final class ChatGPTListingTests: XCTestCase {
+    private let now = Date()
+    private var cutoff: Date { now.addingTimeInterval(-24 * 3600) }
+
+    private func item(hoursAgo: Double, working: Bool = false) -> ChatGPTWatcher.Item {
+        ChatGPTWatcher.Item(id: "chatgpt-x", title: "", thinking: working, lastActivity: now.addingTimeInterval(-hoursAgo * 3600),
+                            url: "", source: "Codex")
+    }
+
+    func testWhileTheAppRunsItsLastDayIsListed() {
+        XCTAssertTrue(ChatGPTWatcher.isListed(item(hoursAgo: 2), appOpen: true, cutoff: cutoff))
+        XCTAssertFalse(ChatGPTWatcher.isListed(item(hoursAgo: 30), appOpen: true, cutoff: cutoff), "older than a day")
+    }
+
+    func testOnceTheAppQuitsOnlyWhatWorksIsListed() {
+        XCTAssertFalse(ChatGPTWatcher.isListed(item(hoursAgo: 0.1), appOpen: false, cutoff: cutoff), "the app is closed")
+        XCTAssertTrue(ChatGPTWatcher.isListed(item(hoursAgo: 30, working: true), appOpen: false, cutoff: cutoff),
+                      "a Codex session working from the command line is open")
+    }
+}

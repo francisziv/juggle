@@ -5,7 +5,8 @@ import Foundation
 /// or a refetch with statusBefore=idle when it ends. Only ids, times and these words are used; nothing is stored.
 /// Plain chats are not logged this way, so for them only "done" is known.
 final class ChatGPTLog {
-    private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
+    static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
+    private var root: URL { Self.root }
     private var pid: pid_t = 0
     private var offsets: [URL: UInt64] = [:]
     private var running: [String: Date] = [:]

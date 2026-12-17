@@ -10,6 +10,7 @@ Usage: python3 scripts/e2e.py [path to the Juggle binary]   (default: .build/rel
 
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -26,9 +27,16 @@ WAIT = 6.0  # seconds a change may take to show in the saved list
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    # Below the range the system hands out for outgoing connections (49152 and up): a port from there,
+    # free when checked, can be taken by any app's connection before Juggle listens on it.
+    while True:
+        port = random.randint(20000, 48999)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
 
 
 class Juggle:
