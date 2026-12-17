@@ -259,3 +259,58 @@ final class ChatGPTListingTests: XCTestCase {
                       "a Codex session working from the command line is open")
     }
 }
+
+/// The desktop app's Code sessions are listed while the app has them: one archived or deleted there leaves.
+final class DesktopCodeListTests: XCTestCase {
+    private func session(_ title: String, id: String = "desktop-code-local_1", key: String = "",
+                         status: SessionStatus = .done) -> Session {
+        var s = Session(id: id, title: title, cwd: "", appBundle: "", termProgram: "", status: status,
+                        since: Date(), lastUpdate: Date())
+        s.titleSource = .claude
+        s.sourceOverride = "Claude app"
+        s.desktopKey = key
+        s.dataDir = "/copy"
+        return s
+    }
+
+    private let appList = ["Vapi voice call parameters Merged", "Multi-account Claude Desktop workflow",
+                           "11Labs agents feature flag Running"]
+
+    func testOneTheAppNoLongerListsIsGone() {
+        XCTAssertTrue(DesktopWatcher.goneFromApp(session("Multi-account Claude desktop launcher"), appList: appList, shownNow: false))
+        // (A Claude Code session the app started: its row has the app's key.)
+        XCTAssertTrue(DesktopWatcher.goneFromApp(session("Vapi connector to Claude window", id: "8c0bde80", key: "desktop-code-local_2"),
+                                               appList: appList, shownNow: false))
+    }
+
+    func testOneTheAppListsStays() {
+        XCTAssertFalse(DesktopWatcher.goneFromApp(session("Vapi voice call parameters"), appList: appList, shownNow: false),
+                       "listed with its status words after the title")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(session("multi-account claude desktop workflow"), appList: appList, shownNow: false))
+    }
+
+    func testNothingIsJudgedWithoutTheAppsList() {
+        let s = session("Multi-account Claude desktop launcher")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(s, appList: nil, shownNow: false), "no window showed the Code list")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(s, appList: [], shownNow: false))
+        XCTAssertFalse(DesktopWatcher.goneFromApp(s, appList: appList, shownNow: true), "a window shows it")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(session("New one", status: .thinking), appList: appList, shownNow: false), "still working")
+        var untitled = session("New session")
+        untitled.titleSource = .placeholder
+        XCTAssertFalse(DesktopWatcher.goneFromApp(untitled, appList: appList, shownNow: false), "not titled yet")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(session("A chat", id: "desktop-abc"), appList: appList, shownNow: false),
+                       "a chat isn't in the Code list")
+        XCTAssertFalse(DesktopWatcher.goneFromApp(session("Old cloud one", id: "desktop-code-session_1"), appList: appList, shownNow: false),
+                       "a cloud session leaves by claude.ai's list")
+    }
+
+    func testTheListIsReadOnlyFromACodeWindowWhoseSidebarIsThere() {
+        let code = "https://claude.ai/epitaxy/session_1"
+        XCTAssertEqual(DesktopWatcher.codeList(url: code, title: "11Labs agents feature flag - Claude", links: appList), appList)
+        XCTAssertNil(DesktopWatcher.codeList(url: code, title: "11Labs agents feature flag - Claude",
+                                             links: ["Pull request #6155"]), "the sidebar is closed: only the conversation's links")
+        XCTAssertNil(DesktopWatcher.codeList(url: "https://claude.ai/chat/1", title: "11Labs agents feature flag", links: appList),
+                     "a chat's sidebar lists chats")
+        XCTAssertNil(DesktopWatcher.codeList(url: "https://claude.ai/epitaxy", title: "Claude", links: appList), "no session open")
+    }
+}

@@ -42,6 +42,9 @@ final class DesktopWatcher {
     private var accountOfCopy: [pid_t: String] = [:]
     /// What each copy's windows showed at its last full reading (window keys, "desktop-<id>").
     private var shownBy: [pid_t: Set<String>] = [:]
+    /// The app's own list of Code sessions (its sidebar entries), per copy, from the last full reading in
+    /// which a window showed Code. Unknown (nil) while no window does: a chat's sidebar lists other things.
+    private var codeListBy: [pid_t: [String]] = [:]
     /// The Claude app's windows are read here, off the main thread: a window is thousands of round
     /// trips to that app, and the list has to keep moving meanwhile.
     private let reader = DispatchQueue(label: "Juggle.DesktopWatcher", qos: .utility)
@@ -202,12 +205,52 @@ final class DesktopWatcher {
         accountOfCopy[pid] = nil
         // That copy quit: its windows show nothing any more.
         shownBy[pid] = nil
+        codeListBy[pid] = nil
         reportShown()
     }
 
     /// Tells the list what all windows show together (see `SessionStore.desktopShows`).
     private func reportShown() {
+        var lists: [String: [String]] = [:]
+        for (pid, list) in codeListBy {
+            guard let folder = attached[pid]?.dataDir, !folder.isEmpty else { continue }
+            lists[folder, default: []] += list
+        }
         store?.desktopShows(shownBy.values.reduce(into: Set<String>()) { $0.formUnion($1) })
+        store?.desktopLists(lists)
+    }
+
+    /// A Code session of the desktop app that runs on this Mac was archived or deleted there when the app's
+    /// own list of Code sessions (`appList`, see `codeList`) no longer has it. Judged only for a finished
+    /// session with Claude's title that no window shows. (Cloud sessions leave by claude.ai's list.)
+    static func goneFromApp(_ s: Session, appList: [String]?, shownNow: Bool) -> Bool {
+        guard let appList, !appList.isEmpty, !shownNow, s.kind == .desktop, s.status == .done,
+              s.titleSource == .claude, s.id.hasPrefix("desktop-code-local_") || s.desktopKey.hasPrefix("desktop-code-local_")
+        else { return false }
+        return !appList.contains { matches($0, title: s.title) }
+    }
+
+    /// The app's list of Code sessions in a window's links, when the window is in the Code view and the
+    /// list is there to read: the links include the session the window shows. (A window's links are also
+    /// those in the conversation; with the sidebar closed or still loading, only those.)
+    static func codeList(url: String?, title: String, links: [String]) -> [String]? {
+        guard let url, let path = URLComponents(string: url)?.path,
+              path.hasPrefix("/epitaxy") || path.hasPrefix("/code") else { return nil }
+        let shown = sessionTitle(title)
+        guard !shown.isEmpty, links.contains(where: { matches($0, title: shown) }) else { return nil }
+        return links
+    }
+
+    /// A window's title less the app's name after it.
+    static func sessionTitle(_ windowTitle: String) -> String {
+        windowTitle.replacingOccurrences(of: #"\s*[-–|]\s*Claude( Code)?\s*$"#, with: "", options: .regularExpression)
+    }
+
+    /// A sidebar entry is "<title> <status words>".
+    static func matches(_ entry: String, title: String) -> Bool {
+        let e = entry.trimmingCharacters(in: .whitespaces).lowercased()
+        let t = title.trimmingCharacters(in: .whitespaces).lowercased()
+        return !t.isEmpty && (e == t || e.hasPrefix(t + " "))
     }
 
     private func detachAll() {
@@ -361,6 +404,8 @@ final class DesktopWatcher {
             guard mine.count + pageless == count, pageless == 0 || weblessBefore[pid] == pageless,
                   mine.allSatisfy({ $0.url != nil }) else { continue }
             let now = Set(mine.compactMap { r in sessionKey(from: r.url).map { "desktop-\($0.id)" } })
+            let lists = mine.compactMap { Self.codeList(url: $0.url, title: $0.title, links: $0.links) }
+            codeListBy[pid] = lists.isEmpty ? nil : lists.flatMap { $0 }
             // A session that left the windows is told about afresh if one shows it again (its row went).
             for key in (shownBy[pid] ?? []).subtracting(now) { lastKeys[String(key.dropFirst("desktop-".count))] = nil }
             shownBy[pid] = now
@@ -456,7 +501,7 @@ final class DesktopWatcher {
         let pid = r.pid
         var stop = r.stop, approval = r.approval
         lastSeen["desktop-\(chatID)"] = (pid, r.window)
-        let title = r.title.replacingOccurrences(of: #"\s*[-–|]\s*Claude( Code)?\s*$"#, with: "", options: .regularExpression)
+        let title = Self.sessionTitle(r.title)
 
         // The sidebar shows each Code session's state next to its name; use the open session's entry.
         if !title.isEmpty {

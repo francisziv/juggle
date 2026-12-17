@@ -29,7 +29,7 @@ You start Claude in a terminal, ask the desktop app something, leave a claude.ai
 
 - **One list for every place Claude runs.** Terminals and editors (iTerm, Terminal, Warp, Ghostty, Cursor, VS Code), every copy of the Claude desktop app, claude.ai in Chrome, and ChatGPT and Codex. Each session says where it lives and under which account, so work and personal sit side by side without mixing.
 - **It tells you when one needs you.** A violet question mark the moment Claude asks for approval or a choice, and a short notice beside the strip if the list is closed.
-- **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs. Close it and it goes.
+- **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs and still has them. Close, archive or delete it and it goes.
 - **One click goes back.** To its tab in iTerm or Terminal, its editor, its desktop app window (in the copy signed in to the right account) or its claude.ai tab. A terminal session you closed is continued with `claude --resume`.
 - **It stays out of the way.** Closed, it is a strip of icons as wide as one icon, at either edge of the screen, or a single round button. Hover and the list slides out; every icon stays in its row.
 - **Nothing leaves your Mac.** No account, no server, no analytics: the app makes no connections of its own and listens only on `127.0.0.1`. [What it reads](#privacy).
@@ -119,7 +119,7 @@ Juggle is new (first released in December 2026) and changing fast. Part of it re
 <details>
 <summary><b>Known limits</b></summary>
 
-- Desktop app: chats are listed only once they have been open in a window (Code and Cowork sessions are listed from disk). Live status is seen only for the session open in each window, and depends on the app's current interface.
+- Desktop app: chats are listed only once they have been open in a window (Code and Cowork sessions are listed from disk). Live status is seen only for the session open in each window, and depends on the app's current interface. A Code session archived or deleted in the app leaves once a window of that copy shows the Code view with its sidebar open (that list is how Juggle sees what the app still has).
 - claude.ai: the Claude in Chrome side panel isn't covered. A chat that isn't open in a tab is opened in Chrome's last used profile, which may be signed in to another account.
 - A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab, its desktop app window or (with desktop watching on) its Claude tab in VS Code or Cursor in front. For sessions in a terminal, Juggle can't tell that you were already looking.
 

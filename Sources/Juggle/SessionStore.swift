@@ -331,6 +331,8 @@ final class SessionStore: ObservableObject {
     /// Chat rows whose tab closed lately, as they were: a tab showing the chat again brings it back as it was.
     private var closedChats: [String: Session] = [:]
     private var desktopShown = Set<String>()
+    /// The Code sessions each running copy of the desktop app lists, by data folder (see `desktopLists`).
+    private var desktopCodeLists: [String: [String]] = [:]
     /// Sessions pinned when Juggle last quit and not open again yet: one that opens comes back pinned.
     /// Pins of closed sessions, by `pinKey`, with when each closed: a pin waits for its session to open
     /// again, for up to `pinsWait`.
@@ -996,8 +998,10 @@ final class SessionStore: ObservableObject {
         // Chats seen in a desktop app window learn their account once the accounts are known.
         // (A copy whose account is known from what it shows says better than its folder, which two copies
         // signed in to different accounts can share.)
-        for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
-            if let label = desktopWatcher?.account(of: list[i].id) ?? accounts.byDataDir[list[i].dataDir],
+        // (So do Claude Code sessions the app started: they run on the app's account, not the config folder's.)
+        for i in list.indices where list[i].kind == .desktop && !list[i].dataDir.isEmpty {
+            let key = list[i].desktopKey.isEmpty ? list[i].id : list[i].desktopKey
+            if let label = desktopWatcher?.account(of: key) ?? accounts.byDataDir[list[i].dataDir],
                !label.isEmpty { list[i].account = label }
         }
         let result = sorted(list)
@@ -1189,9 +1193,33 @@ final class SessionStore: ObservableObject {
             s.pinned = takePin(s.id)
             list.append(s)
         }
+        dropGoneFromApp(&list)
         let result = sorted(list)
         if result != sessions { sessions = result }
         if codeChanged, let last = lastWebCode { mergeWebCode(last) }
+    }
+
+    /// The Code sessions each running copy of the desktop app lists, by data folder (see `DesktopWatcher.goneFromApp`).
+    func desktopLists(_ lists: [String: [String]]) {
+        guard lists != desktopCodeLists else { return }
+        desktopCodeLists = lists
+        var list = sessions
+        dropGoneFromApp(&list)
+        if list != sessions { sessions = list }
+    }
+
+    /// Takes out the desktop app's Code sessions that the app itself no longer has (see `DesktopWatcher.goneFromApp`).
+    /// A pin waits for the session, as when it closes.
+    private func dropGoneFromApp(_ list: inout [Session]) {
+        guard !desktopCodeLists.isEmpty else { return }
+        let gone = list.filter { s in
+            let shown = desktopShown.contains(s.id) || (!s.desktopKey.isEmpty && desktopShown.contains(s.desktopKey))
+            return DesktopWatcher.goneFromApp(s, appList: desktopCodeLists[s.dataDir], shownNow: shown)
+        }
+        guard !gone.isEmpty else { return }
+        keepPins(of: gone)
+        let ids = Set(gone.map(\.id))
+        list.removeAll { ids.contains($0.id) }
     }
 
     /// What the desktop app's windows show now (their keys). A session no window shows any more was closed
@@ -1352,6 +1380,7 @@ final class SessionStore: ObservableObject {
         }.map(\.id))
         keepPins(of: list.filter { stale.contains($0.id) })
         list.removeAll { stale.contains($0.id) }
+        dropGoneFromApp(&list)
 
         // A claude.ai tab repeats its status while Claude works. If it goes quiet, the chat isn't working
         // any more as far as we can tell. (A Code session on the web is listed with its state every half
