@@ -53,7 +53,9 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         add(to: menu, "Group by Account", #selector(toggleGroups)).state = store.grouped ? .on : .off
-        add(to: menu, "Clear Finished Sessions", #selector(clearFinished))
+        add(to: menu, "Remove Finished Sessions", store.sessions.contains { $0.status == .done && !$0.pinned }
+            ? #selector(clearFinished) : nil)
+        add(to: menu, "Remove All Sessions…", store.sessions.isEmpty ? nil : #selector(clearAll))
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop)).state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
         add(to: menu, "Quit Juggle", #selector(quit), key: "q")
@@ -76,6 +78,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     @objc private func listAlwaysOpen() { panel.keepListOpen = true }
     @objc private func toggleGroups() { store.grouped.toggle() }
     @objc private func clearFinished() { store.clearDone() }
+    @objc private func clearAll() { RemoveAllSessions.confirm(store) }
     @objc private func toggleDesktop() { store.watchDesktop.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 
@@ -113,5 +116,24 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         }
         image.isTemplate = true
         return image
+    }
+}
+
+/// "Remove all sessions…": asks first, since it empties the list.
+enum RemoveAllSessions {
+    static func confirm(_ store: SessionStore) {
+        // After the menu that asked has closed.
+        DispatchQueue.main.async {
+            let count = store.sessions.count
+            guard count > 0 else { return }
+            let alert = NSAlert()
+            alert.messageText = count == 1 ? "Remove the 1 session?" : "Remove all \(count) sessions?"
+            alert.informativeText = "They leave the list. A session comes back only if it gets new activity."
+            alert.addButton(withTitle: "Remove")
+            alert.addButton(withTitle: "Cancel")
+            // Juggle has no Dock icon and its panel never takes focus: bring it forward so the question shows.
+            if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+            if alert.runModal() == .alertFirstButtonReturn { store.clearAll() }
+        }
     }
 }

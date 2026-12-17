@@ -24,9 +24,17 @@ enum Theme {
     static let claudeText = Color(hex: 0xE8916F)
     /// A finished session's title once you have seen it: a step back from white.
     static let settled = Color(hex: 0xE6E1F2)
-    /// What Liquid Glass is tinted with: the panel's night colour, a shade more violet, and thin enough
-    /// that what is behind the glass still colours it (see `Ink` for the text on it).
+    /// What Liquid Glass is tinted with: the panel's night colour, a shade more violet. It gives the glass
+    /// (its rim and the light in it) Juggle's colour, but it does not make it dark: Liquid Glass keeps a
+    /// tint's hue and lets the brightness of what is behind it through, so over a white page tinted glass
+    /// is pale. The dark comes from `glassDim`.
     static let glassTint = Color(hex: 0x130F22).opacity(0.65)
+    /// A veil of the night colour between the glass and Juggle's own drawing (Apple's dimming layer for
+    /// clear glass over bright content). It is a plain paint over the glass, so it darkens a white page
+    /// behind as much as a dark editor: Juggle looks the same, dark, over anything, and what is behind
+    /// still shows through, blurred, in what the veil lets pass. Thick enough that the lightest page
+    /// behind it keeps every `Ink` colour above 4.5:1.
+    static let glassDim = Color(hex: 0x130F22).opacity(0.80)
 
     /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
     /// that know it); before that, its surfaces are the solid `panel` colour.
@@ -39,11 +47,15 @@ enum Theme {
 }
 
 extension View {
-    /// Liquid Glass in Juggle's tint behind this view, where there is such a thing (see `Theme.glassAvailable`).
+    /// Liquid Glass in Juggle's tint behind this view, where there is such a thing (see `Theme.glassAvailable`),
+    /// darkened by `Theme.glassDim` so it is dark over light windows too. Always in its dark appearance:
+    /// glass otherwise follows the Mac's light or dark mode.
     @ViewBuilder func juggleGlass<S: Shape>(in shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            glassEffect(.clear.tint(Theme.glassTint), in: shape)
+            background(shape.fill(Theme.glassDim))
+                .glassEffect(.clear.tint(Theme.glassTint), in: shape)
+                .environment(\.colorScheme, .dark)
         } else {
             self
         }
@@ -267,7 +279,10 @@ struct WidgetMenu: View {
     @ObservedObject var controller: PanelController
 
     var body: some View {
-        Button("Clear finished sessions") { store.clearDone() }
+        Button("Remove finished sessions") { store.clearDone() }
+            .disabled(!store.sessions.contains { $0.status == .done && !$0.pinned })
+        Button("Remove all sessions…") { RemoveAllSessions.confirm(store) }
+            .disabled(store.sessions.isEmpty)
         Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
         Toggle("Keep the list open", isOn: $controller.keepListOpen)
         Toggle("Group by account", isOn: $store.grouped)
@@ -925,22 +940,30 @@ struct ClaudeSpark: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
             Canvas { context, size in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = min(size.width, size.height) / 2
-                let rays = 10
-                for i in 0..<rays {
-                    let angle = Double(i) / Double(rays) * 2 * .pi + t * 0.6
-                    // A wave runs around the rays, so they stretch and shrink one after another.
-                    let wave = 0.5 + 0.5 * sin(t * 5 - Double(i) * 1.26)
-                    let length = radius * (0.5 + 0.5 * wave)
-                    var ray = Path()
-                    ray.move(to: CGPoint(x: center.x + cos(angle) * radius * 0.14, y: center.y + sin(angle) * radius * 0.14))
-                    ray.addLine(to: CGPoint(x: center.x + cos(angle) * length, y: center.y + sin(angle) * length))
-                    context.stroke(ray, with: .color(Theme.claude),
-                                   style: StrokeStyle(lineWidth: radius * 0.24, lineCap: .round))
-                }
+                Self.drawRays(in: &context, size: size, time: timeline.date.timeIntervalSinceReferenceDate)
             }
+        }
+    }
+
+    /// The rays at time `t`. A function of its own, with every type spelled out, so the compiler need not
+    /// work the whole drawing out inside the view's body (it gave up: "unable to type-check this expression
+    /// in reasonable time").
+    private static func drawRays(in context: inout GraphicsContext, size: CGSize, time t: Double) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius: Double = Double(min(size.width, size.height)) / 2
+        let rays = 10
+        let style = StrokeStyle(lineWidth: CGFloat(radius * 0.24), lineCap: .round)
+        for i in 0..<rays {
+            let angle: Double = Double(i) / Double(rays) * 2 * .pi + t * 0.6
+            // A wave runs around the rays, so they stretch and shrink one after another.
+            let wave: Double = 0.5 + 0.5 * sin(t * 5 - Double(i) * 1.26)
+            let length: Double = radius * (0.5 + 0.5 * wave)
+            let inner: Double = radius * 0.14
+            let dx: Double = cos(angle), dy: Double = sin(angle)
+            var ray = Path()
+            ray.move(to: CGPoint(x: Double(center.x) + dx * inner, y: Double(center.y) + dy * inner))
+            ray.addLine(to: CGPoint(x: Double(center.x) + dx * length, y: Double(center.y) + dy * length))
+            context.stroke(ray, with: .color(Theme.claude), style: style)
         }
     }
 }

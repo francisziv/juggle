@@ -450,6 +450,7 @@ final class SessionStore: ObservableObject {
             case "waiting": status = .waiting
             default: status = .done
             }
+            if staysRemoved(id, status: status) { return }
             upsert(id, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
                 s.status = status
                 Self.setExternalTitle(&s, p.title ?? "")
@@ -675,14 +676,25 @@ final class SessionStore: ObservableObject {
         sessions = sorted(list)
     }
 
-    /// Pinned sessions are kept: pinning says "I want this one around".
+    /// Removes the finished rows. Pinned sessions are kept: pinning says "I want this one around".
     func clearDone() { dismiss { $0.status == .done && !$0.pinned } }
+
+    /// Removes every row, pinned ones too. Each comes back only if its session has new activity.
+    func clearAll() { dismiss { _ in true } }
 
     private func dismiss(where shouldRemove: (Session) -> Bool) {
         let now = Date()
         for s in sessions where shouldRemove(s) { dismissed[s.id] = now }
         sessions.removeAll(where: shouldRemove)
-        scheduleSave()
+        // At once, not a second later: a removal should hold even if Juggle is stopped right after.
+        saveNow()
+    }
+
+    /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
+    /// every chat they show, again each time Juggle starts, "done" included; only a chat that works or
+    /// asks for something has new activity, and brings its row back.
+    private func staysRemoved(_ id: String, status: SessionStatus) -> Bool {
+        dismissed[id] != nil && status == .done
     }
 
     func requestDesktopPermission() { desktopWatcher?.requestPermission() }
@@ -727,6 +739,9 @@ final class SessionStore: ObservableObject {
                 return
             }
         }
+        // (A Code session's row may be listed, and removed, under its own id rather than the window's.)
+        if staysRemoved(id, status: status)
+            || id.hasPrefix(prefix) && staysRemoved(String(id.dropFirst(prefix.count)), status: status) { return }
         var p = HookPayload()
         p.sessionId = id
         upsert(id, payload: p, headers: [:], now: Date(), hooked: false, seen: seen) { s in
