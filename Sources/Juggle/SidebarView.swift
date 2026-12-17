@@ -1235,15 +1235,19 @@ struct SessionText: View {
     }
 }
 
-/// What a session that is not Claude's shows while it works, in place of Claude's spark: the icon of the
-/// app it runs in, as that app is installed on this Mac (so Juggle carries no other app's artwork).
+/// What a session that is not Claude's shows while it works, in place of Claude's spark.
+/// Done's is its bee, cut out: no disc and no plate behind it (its app icon has a violet plate).
 enum AppIcon {
     private static var cache: [String: NSImage?] = [:]
 
     static func working(for session: Session) -> NSImage? {
-        if session.id.hasPrefix(DoneWatcher.idPrefix) { return icon(of: DoneWatcher.bundleID) }
+        if session.id.hasPrefix(DoneWatcher.idPrefix) { return doneBee ?? icon(of: DoneWatcher.bundleID) }
         return nil
     }
+
+    /// Resources/DoneBee.png, which install.sh puts in the app.
+    private static let doneBee = Bundle.main.url(forResource: "DoneBee", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
 
     private static func icon(of bundleID: String) -> NSImage? {
         if let known = cache[bundleID] { return known }
@@ -1275,15 +1279,17 @@ struct StatusDot: View {
         ZStack {
             switch status {
             case .thinking:
-                // Orange is Claude's: a warm disc, and Claude's spark turning in it.
-                Bead(top: Theme.claude.opacity(0.17 + lift), bottom: Theme.claude.opacity(0.07 + lift),
-                     rimTop: Theme.claude.opacity(0.7), rimBottom: Theme.claude.opacity(0.10))
                 if let workingIcon {
+                    // Another app's own figure stands free, as large as the discs of the others.
                     Image(nsImage: workingIcon)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 22 * scale, height: 22 * scale)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 30 * scale, height: 30 * scale)
                 } else {
+                    // Orange is Claude's: a warm disc, and Claude's spark turning in it.
+                    Bead(top: Theme.claude.opacity(0.17 + lift), bottom: Theme.claude.opacity(0.07 + lift),
+                         rimTop: Theme.claude.opacity(0.7), rimBottom: Theme.claude.opacity(0.10))
                     ClaudeSpark().frame(width: 16 * scale, height: 16 * scale)
                 }
             case .waiting:
