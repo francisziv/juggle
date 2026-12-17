@@ -79,9 +79,8 @@ struct Session: Identifiable, Equatable, Codable {
 
     /// Pinned sessions come first, with no header of their own: this only names them as one run of rows.
     static let pinnedSection = "\u{1}pinned"
-
-    /// The run of rows the list shows the session in: its group, or the pinned rows at the top.
-    var section: String { pinned ? Session.pinnedSection : groupLabel }
+    /// The whole list as one run of rows, when it is not shown in groups.
+    static let flatSection = "\u{1}all"
 
     var project: String { (cwd as NSString).lastPathComponent }
 
@@ -187,6 +186,8 @@ struct ExternalItem: Decodable {
 }
 
 struct SessionGroup: Identifiable {
+    /// A group has a header with its name; the pinned rows and the one list have none.
+    var headed: Bool { label != Session.pinnedSection && label != Session.flatSection }
     let label: String
     let sessions: [Session]
     var id: String { label }
@@ -222,16 +223,34 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// Whether the list is split into groups, one per place and account. Off unless asked for: one list.
+    @Published var grouped = UserDefaults.standard.bool(forKey: "groupSessions") {
+        didSet {
+            guard grouped != oldValue else { return }
+            UserDefaults.standard.set(grouped, forKey: "groupSessions")
+            sessions = sorted(sessions) // (which also lays the list out again)
+        }
+    }
+
+    /// The run of rows the list shows a session in: its group, the pinned rows above the groups, or,
+    /// with no groups, the one list.
+    func section(of s: Session) -> String {
+        guard grouped else { return Session.flatSection }
+        return s.pinned ? Session.pinnedSection : s.groupLabel
+    }
+
     func toggleFold(_ label: String) {
         if folded.contains(label) { folded.remove(label) } else { folded.insert(label) }
     }
 
-    /// Searching looks inside folded groups too. The pinned rows can't be folded.
+    /// Searching looks inside folded groups too. Only a group can be folded: what was folded is
+    /// remembered, and comes back with the groups.
     func isFolded(_ label: String) -> Bool {
-        query.isEmpty && label != Session.pinnedSection && folded.contains(label)
+        grouped && query.isEmpty && label != Session.pinnedSection && folded.contains(label)
     }
 
-    var pinnedCount: Int { sessions.filter(\.pinned).count }
+    /// How many rows stand under no group header: the pinned ones, or, with no groups, all of them.
+    var looseCount: Int { grouped ? sessions.filter(\.pinned).count : sessions.count }
 
     var onChange: (() -> Void)?
     /// Sessions a browser tab or the desktop app's window has reported on since Juggle started. Those two
@@ -293,32 +312,34 @@ final class SessionStore: ObservableObject {
     /// Sessions that changed while the user wasn't in them.
     var unseenCount: Int { sessions.filter(\.unseen).count }
 
-    /// The list as shown: filtered by the search box, grouped by where each session lives and its account.
+    /// The list as shown: filtered by the search box and, if asked for, grouped by where each session
+    /// lives and its account.
     var groups: [SessionGroup] {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let shown = words.isEmpty ? sessions : sessions.filter { $0.matches(words) }
         var result: [SessionGroup] = []
         var current: [Session] = []
         for s in shown {
-            if let first = current.first, first.section != s.section {
-                result.append(SessionGroup(label: first.section, sessions: current))
+            if let first = current.first, section(of: first) != section(of: s) {
+                result.append(SessionGroup(label: section(of: first), sessions: current))
                 current = []
             }
             current.append(s)
         }
-        if let first = current.first { result.append(SessionGroup(label: first.section, sessions: current)) }
+        if let first = current.first { result.append(SessionGroup(label: section(of: first), sessions: current)) }
         return result
     }
 
     /// How many rows each group has room for (none when folded), whatever the search leaves of it.
-    /// The pinned rows are not a group: see `pinnedCount`.
+    /// The rows under no header are not a group: see `looseCount`.
     var groupSizes: [Int] {
+        guard grouped else { return [] }
         var sizes: [Int] = []
         var last: String?
         for s in sessions where !s.pinned {
-            let rows = isFolded(s.section) ? 0 : 1 // a search opens folded groups, and needs the room
-            if s.section == last { sizes[sizes.count - 1] += rows } else { sizes.append(rows) }
-            last = s.section
+            let rows = isFolded(s.groupLabel) ? 0 : 1 // a search opens folded groups, and needs the room
+            if s.groupLabel == last { sizes[sizes.count - 1] += rows } else { sizes.append(rows) }
+            last = s.groupLabel
         }
         return sizes
     }
@@ -461,7 +482,7 @@ final class SessionStore: ObservableObject {
         if seen { s.unseen = false }
 
         if let index { list[index] = s } else { list.append(s) }
-        sessions = Self.sorted(list)
+        sessions = sorted(list)
         if stopped, hooked || heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
         if !hooked { heardFrom.insert(s.id) }
     }
@@ -493,7 +514,7 @@ final class SessionStore: ObservableObject {
         s.lastUpdate = now
         let stopped = Self.markStopped(&s, before: before)
         list[i] = s
-        sessions = Self.sorted(list)
+        sessions = sorted(list)
         if stopped { onNotice?(s, note ?? s.status.label) }
     }
 
@@ -511,13 +532,17 @@ final class SessionStore: ObservableObject {
         return false
     }
 
-    /// Sections in a steady order (kind, then account); inside one: needs you, running, then newest first.
-    private static func sorted(_ list: [Session]) -> [Session] {
-        list.sorted { a, b in
+    /// Pinned first. Then, if the list is in groups, those in a steady order (kind, then account).
+    /// Inside a group, or in the one list: needs you, running, then newest first.
+    private func sorted(_ list: [Session]) -> [Session] {
+        let grouped = grouped
+        return list.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
-            if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
-            if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
-            if a.groupName != b.groupName { return a.groupName < b.groupName }
+            if grouped {
+                if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
+                if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
+                if a.groupName != b.groupName { return a.groupName < b.groupName }
+            }
             if a.status.rank != b.status.rank { return a.status.rank < b.status.rank }
             if a.since != b.since { return a.since > b.since }
             return a.id < b.id
@@ -593,7 +618,7 @@ final class SessionStore: ObservableObject {
         for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
             if let label = accounts.byDataDir[list[i].dataDir], !label.isEmpty { list[i].account = label }
         }
-        let result = Self.sorted(list)
+        let result = sorted(list)
         if result != sessions { sessions = result }
     }
 
@@ -606,7 +631,7 @@ final class SessionStore: ObservableObject {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         var list = sessions
         list[i].pinned.toggle()
-        sessions = Self.sorted(list)
+        sessions = sorted(list)
     }
 
     /// Pinned sessions are kept: pinning says "I want this one around".
@@ -656,7 +681,7 @@ final class SessionStore: ObservableObject {
                 let stopped = Self.markStopped(&s, before: before)
                 if seen { s.unseen = false }
                 list[i] = s
-                let result = Self.sorted(list)
+                let result = sorted(list)
                 if result != sessions { sessions = result }
                 if stopped, heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
                 heardFrom.insert(s.id)
@@ -686,7 +711,7 @@ final class SessionStore: ObservableObject {
             list[i].status = .done
             list[i].since = now
         }
-        let result = Self.sorted(list)
+        let result = sorted(list)
         if result != sessions { sessions = result }
     }
 
@@ -707,7 +732,7 @@ final class SessionStore: ObservableObject {
             list[i].status = .done
             list[i].since = list[i].lastUpdate
         }
-        let result = Self.sorted(list)
+        let result = sorted(list)
         if result != sessions { sessions = result }
         let before = dismissed.count
         dismissed = dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
@@ -740,7 +765,7 @@ final class SessionStore: ObservableObject {
             list[i].status = .done
             list[i].since = list[i].lastUpdate
         }
-        sessions = Self.sorted(list)
+        sessions = sorted(list)
     }
 
     private func scheduleSave() {

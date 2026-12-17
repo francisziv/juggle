@@ -121,6 +121,7 @@ struct WidgetMenu: View {
         Button("Clear finished sessions") { store.clearDone() }
         Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
         Toggle("Keep the list open", isOn: $controller.keepListOpen)
+        Toggle("Group by account", isOn: $store.grouped)
         Button(controller.style == .strip ? "Show as a round button" : "Show as a side strip") {
             controller.style = controller.style == .strip ? .button : .strip
         }
@@ -131,22 +132,27 @@ struct WidgetMenu: View {
     }
 }
 
-/// The open list: every session of the last 24 hours, grouped by where it lives and by account.
+/// The open list: every session of the last 24 hours, as one list or grouped by where it lives and by account.
 struct SessionList: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
 
     var body: some View {
         let groups = store.groups
-        // Side strip, closed: the same list, of which only the column of icons is uncovered. On the
-        // screen's right edge the list is laid out the other way round, so that column is at the edge.
+        // Side strip, closed: the same list, of which only the column of icons (on its left) is
+        // uncovered. On the screen's right edge the list is pushed over to put that column at the edge,
+        // and slides out from there as it opens: the icons travel sideways, each in its own row.
         let compact = controller.compact
-        let mirrored = controller.style == .strip && controller.alignRight
+        let tuck = compact && controller.alignRight ? Metrics.listWidth - Metrics.strip - 2 * Metrics.stripLead : 0
         let shape = ListShape(
-            lead: compact ? (mirrored ? Metrics.listWidth - Metrics.stripLead - Metrics.strip : Metrics.stripLead) : 0,
+            lead: compact ? tuck + Metrics.stripLead : 0,
             width: compact ? Metrics.strip : Metrics.listWidth,
             radius: compact ? 16 : 22
         )
+        // Rows run to the list's bottom edge (the last one has a little air under it), unless a card
+        // stands below them.
+        let hasCards = store.firstWaiting != nil || store.desktopNeedsPermission
+        let tail = hasCards ? 0 : Metrics.bottom
         VStack(alignment: .leading, spacing: 0) {
             header
             SearchBox(query: $store.query, bare: compact)
@@ -166,19 +172,21 @@ struct SessionList: View {
                                 .font(.system(size: 12))
                         }
                         .foregroundColor(Theme.secondary)
-                        .frame(maxWidth: .infinity, minHeight: controller.scrollHeight, maxHeight: controller.scrollHeight)
+                        .frame(maxWidth: .infinity, minHeight: controller.scrollHeight - tail,
+                               maxHeight: controller.scrollHeight - tail)
                     }
                     ForEach(groups) { group in
                         let folded = store.isFolded(group.label)
-                        if group.label == Session.pinnedSection {
-                            // Pinned rows are simply first: no header, only a little air above them.
+                        if !group.headed {
+                            // Pinned rows are simply first, and so is a list without groups: no header,
+                            // only a little air above.
                             Color.clear.frame(height: Metrics.pinnedTop)
                         } else {
                             GroupHeader(group: group, folded: folded, bare: compact) { store.toggleFold(group.label) }
                         }
                         VStack(spacing: Metrics.rowSpacing) {
                             ForEach(folded ? [] : group.sessions) { session in
-                                SessionRow(session: session, compact: compact,
+                                SessionRow(session: session, compact: compact, loose: !group.headed,
                                            action: { store.jump(to: session) },
                                            onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
@@ -192,6 +200,7 @@ struct SessionList: View {
                     }
                 }
                 .padding(.horizontal, Metrics.gutter)
+                .padding(.bottom, tail)
             }
 
             if let waiting = store.firstWaiting {
@@ -208,9 +217,9 @@ struct SessionList: View {
                     .padding(.top, Metrics.cardTop)
             }
         }
-        .padding(.bottom, Metrics.bottom)
+        .padding(.bottom, hasCards ? Metrics.bottom : 0)
         .frame(width: Metrics.listWidth)
-        .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
+        .offset(x: tuck)
         .allowsHitTesting(!compact) // the strip only shows; it opens before anything in it can be clicked
         .background(Theme.panel)
         .clipShape(shape)
@@ -341,7 +350,6 @@ struct GroupHeader: View {
     var bare = false
     let action: () -> Void
     @State private var hovering = false
-    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         Button(action: action) {
@@ -349,8 +357,7 @@ struct GroupHeader: View {
             HStack(spacing: Metrics.symbolGap) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8, weight: .bold))
-                    // Down when open. (Laid out right-to-left the arrow itself is turned round, so the other way.)
-                    .rotationEffect(.degrees(folded ? 0 : direction == .rightToLeft ? -90 : 90))
+                    .rotationEffect(.degrees(folded ? 0 : 90))
                     .animation(.easeOut(duration: 0.15), value: folded)
                     .frame(width: Metrics.symbol)
                 Text(group.label)
@@ -692,6 +699,8 @@ struct SessionRow: View {
     let session: Session
     /// Only the icon will show (side strip, closed): no background, and the "unseen" dot on the icon.
     var compact = false
+    /// Under no group header (pinned, or the list has no groups): the row says where the session lives.
+    var loose = false
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
@@ -714,9 +723,9 @@ struct SessionRow: View {
                                 .offset(x: 2, y: -2)
                                 .opacity(compact && session.unseen ? 1 : 0)
                         }
-                    // A pinned session is away from its group, so its line says where it lives.
-                    SessionText(session: session, origin: session.pinned ? session.originLabel : nil)
-                        .help(session.pinned ? session.groupLabel : "")
+                    // Under no group header, the row's own line says where the session lives.
+                    SessionText(session: session, origin: loose ? session.originLabel : nil)
+                        .help(loose ? session.groupLabel : "")
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
@@ -792,7 +801,7 @@ struct SessionRow: View {
 struct SessionText: View {
     let session: Session
     var extra: String? = nil
-    /// Where the session lives ("CLI · you@work.com"), for rows shown outside their group.
+    /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
     var origin: String? = nil
 
     var body: some View {
@@ -803,23 +812,27 @@ struct SessionText: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                Text(subtitle(at: ctx.date))
-                    .font(.system(size: 11))
-                    .foregroundColor(statusColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                // Where it lives comes before the project, which is left out when both do not fit.
+                ViewThatFits(in: .horizontal) {
+                    line(subtitle(at: ctx.date, project: true))
+                    line(subtitle(at: ctx.date, project: origin?.isEmpty ?? true))
+                }
             }
         }
     }
 
-    private func subtitle(at date: Date) -> String {
+    private func line(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundColor(statusColor)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    private func subtitle(at date: Date, project: Bool) -> String {
         var parts = [extra ?? session.status.label, session.elapsed(at: date)]
-        // Where it lives takes the project's place: both do not fit on the line.
-        if let origin, !origin.isEmpty {
-            parts.append(origin)
-        } else if !session.project.isEmpty {
-            parts.append(session.project)
-        }
+        if let origin, !origin.isEmpty { parts.append(origin) }
+        if project, !session.project.isEmpty { parts.append(session.project) }
         return parts.joined(separator: " · ")
     }
 

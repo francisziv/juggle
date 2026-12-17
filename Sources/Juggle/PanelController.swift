@@ -447,16 +447,17 @@ final class PanelController: ObservableObject {
     }
 
     /// The list on the screen's left or right edge (the nearer one to where it was dropped), at the
-    /// height it was dropped at; the strip is its column of icons, on the edge's side.
+    /// height it was dropped at; the strip is its column of icons, which is on the list's left: at the screen's right edge the closed list is drawn pushed over (see `SessionList`), so the column is at the edge.
     private func layoutStrip(in visible: NSRect) {
         let inset = Metrics.edge
-        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
+        let rows = Metrics.rowsHeight(store.groupSizes, loose: store.looseCount)
         let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
             * (Metrics.cardTop + Metrics.card)
         let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
         let room = (visible.height - 2 * inset).rounded(.down)
         let height = max(min(fixed + rows, Metrics.maxListHeight, room), fixed + Metrics.row)
-        let scroll = height - fixed
+        // (With no card below them the rows own the bottom margin too: they run to the list's edge.)
+        let scroll = height - fixed + (cards == 0 ? Metrics.bottom : 0)
         if scroll != scrollHeight { scrollHeight = scroll }
         let right = xFraction > 0.5
         if right != alignRight { alignRight = right }
@@ -478,7 +479,7 @@ final class PanelController: ObservableObject {
         var y = Metrics.header + Metrics.search
         let end = y + scrollHeight
         for group in store.groups {
-            y += group.label == Session.pinnedSection ? Metrics.pinnedTop : Metrics.groupLabel
+            y += group.headed ? Metrics.groupLabel : Metrics.pinnedTop
             if store.isFolded(group.label) { continue }
             for session in group.sessions {
                 if session.id == id { return y + Metrics.row <= end ? y + Metrics.row / 2 : nil }
@@ -692,7 +693,7 @@ final class PanelController: ObservableObject {
 
         // The list: above the button when it fits there (or there's more room), else below.
         // Its height follows all the sessions, not the search result, so it holds still while you type.
-        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
+        let rows = Metrics.rowsHeight(store.groupSizes, loose: store.looseCount)
         let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
             * (Metrics.cardTop + Metrics.card)
         let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
@@ -704,7 +705,8 @@ final class PanelController: ObservableObject {
         let right = cx > visible.midX
         if right != alignRight { alignRight = right }
         let height = max(min(wanted, above ? spaceAbove : spaceBelow), fixed + Metrics.row)
-        let scroll = height - fixed
+        // (With no card below them the rows own the bottom margin too: they run to the list's edge.)
+        let scroll = height - fixed + (cards == 0 ? Metrics.bottom : 0)
         if scroll != scrollHeight { scrollHeight = scroll }
 
         let x = right ? circleRect.maxX - Metrics.listWidth : circleRect.minX
@@ -903,13 +905,13 @@ enum Metrics {
     static let toastRoom: CGFloat = 18
     static let toastWidth: CGFloat = 320
 
-    /// Height of the sessions, given how many each group has.
-    /// Above the pinned rows, which have no header.
+    /// Above the rows that have no group header (the pinned ones, or all of them in a list without groups).
     static let pinnedTop: CGFloat = 4
 
-    static func rowsHeight(_ groups: [Int], pinned: Int = 0) -> CGFloat {
-        if groups.isEmpty && pinned == 0 { return row } // the empty state takes one row
-        let top = pinned > 0 ? pinnedTop + CGFloat(pinned) * row + CGFloat(pinned - 1) * rowSpacing : 0
+    /// Height of the sessions, given how many each group has and how many stand under no header.
+    static func rowsHeight(_ groups: [Int], loose: Int = 0) -> CGFloat {
+        if groups.isEmpty && loose == 0 { return row } // the empty state takes one row
+        let top = loose > 0 ? pinnedTop + CGFloat(loose) * row + CGFloat(loose - 1) * rowSpacing : 0
         return groups.reduce(top) { $0 + groupLabel + CGFloat($1) * row + CGFloat(max($1 - 1, 0)) * rowSpacing }
     }
 }

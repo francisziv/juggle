@@ -1,6 +1,6 @@
 # Juggle
 
-Juggle your Claude sessions without dropping one. A small widget for macOS that lists every Claude session of the last 24 hours in one place, grouped by where it runs and by account: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
+Juggle your Claude sessions without dropping one. A small widget for macOS that lists every Claude session of the last 24 hours in one place, whatever app and account it runs in: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
 
 Unofficial community project, not affiliated with Anthropic.
 
@@ -13,7 +13,7 @@ Unofficial community project, not affiliated with Anthropic.
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
 
-Sessions are listed as soon as Juggle starts: you don't have to send a message first. Each account gets its own group (for example "CLI · you@work.com", "T3 Code · you@work.com", "Desktop app · you@work.com", "Web · you@home.com"); this covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app. Two config folders signed in to the same account stay two groups, told apart by the folder's name ("CLI · you@work.com · claude-work").
+Sessions are listed as soon as Juggle starts: you don't have to send a message first. They come as one list (those that need you first, then those working, then the newest), and each row says where its session lives: "CLI · you@work.com", "T3 Code · you@work.com", "Desktop app · you@work.com", "Web · you@home.com". This covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app; two config folders signed in to the same account are told apart by the folder's name ("CLI · claude-work"). Choose **Group by Account** in the menu bar icon's menu to split the list into one group per place and account instead.
 
 ## Install
 
@@ -39,11 +39,11 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 - The widget is a narrow strip at the edge of the screen: the list of your sessions with only its icons showing (working, needs you, or done, with an orange dot on those that changed unseen).
 - Prefer something smaller? Choose **Round Button** in the menu bar icon's menu: one round button that can sit anywhere on any screen, and the list opens above or below it.
-- Hover the strip and the rest of the list is uncovered beside the icons; move away and it is covered again. Every icon stays exactly where it was, so the session you were looking at is still under your eye. To move Juggle, drag the open list by its header (the row with "Juggle" and the six-dot grip): up or down, or across to the other edge of the screen. On the right edge the list is laid out the other way round, so the icons stay at the edge. Type in the search box to filter; Esc clears it. To keep the list open all the time instead, choose **Always Open** in the menu bar icon's menu.
+- Hover the strip and the rest of the list is uncovered beside the icons; move away and it is covered again. The icons are the list's own, on its left, each in the same row closed and open, so the session you were looking at is still where your eye is. To move Juggle, drag the open list by its header (the row with "Juggle" and the six-dot grip): up or down, or across to the other edge of the screen. On the right edge of the screen the strip slides out to the left as it opens. Type in the search box to filter; Esc clears it. To keep the list open all the time instead, choose **Always Open** in the menu bar icon's menu.
 - Click a session to jump to it. A session running in iTerm or Terminal comes forward in its own tab (the first time, macOS asks whether Juggle may control that terminal). A terminal session that was closed is continued (`claude --resume`, under the account it belongs to) in a new tab of the terminal you use: iTerm or Terminal. A Code session of the desktop app opens in the app.
 - Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 24 hours after their last activity.
-- Click a group's name to fold the group away; folded, its header says how many of its sessions need you, are working, or changed unseen. Searching looks inside folded groups too.
-- Pin a session (the pin button on its row, or right-click) to keep it at the top of the list, above the groups, with a note of where it lives. A pinned session stays in the list until you unpin it.
+- With **Group by Account** on, click a group's name to fold the group away; folded, its header says how many of its sessions need you, are working, or changed unseen. Searching looks inside folded groups too.
+- Pin a session (the pin button on its row, or right-click) to keep it at the top of the list (above the groups, if you use them). A pinned session stays in the list until you unpin it.
 - When a session finishes, hits an error or needs you while the list is closed, it says so for a few seconds: beside the strip, in a short line right next to that session's icon; next to the round button, as cards that stack up (the newest in front; put the mouse on them to spread them out and hold them, drag one to the right to dismiss it). Click one to go to its session.
 - Sessions that changed and that you haven't gone to yet carry an orange dot, in the strip and in the list, until you click them or send them a new message. The round button shows their number on its rim.
 - Juggle's mark juggles one ball per session that is working (none when nothing is), and the widget's outline turns violet while one needs you.
