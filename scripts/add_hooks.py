@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Add the Juggle hook to the settings.json of every Claude Code config folder: ~/.claude, and each
-~/.claude-<name> that one runs with CLAUDE_CONFIG_DIR (one per account). Keeps everything else and
+"""Add the Juggle hook to the settings.json of every Claude Code config folder: ~/.claude, each one
+Juggle has seen in use (CLAUDE_CONFIG_DIR can point anywhere), and each ~/.claude-<name>. Keeps everything else and
 makes a backup of each file it changes. With --remove, take it out again."""
 import json
 import re
@@ -29,13 +29,25 @@ def claude_version():
 
 
 def config_folders():
-    """~/.claude, and every ~/.claude-<name> that is a config folder (it has settings or sessions)."""
+    """~/.claude, every config folder Juggle has seen in use (any name, anywhere: its profiles.json), and
+    each ~/.claude-<name> that is a config folder (it has settings or sessions). One entry per real folder."""
     home = Path.home()
-    found = [home / ".claude"]
-    for folder in sorted(home.glob(".claude-*")):
-        if folder.is_dir() and "backup" not in folder.name and (
-            (folder / "settings.json").exists() or (folder / "projects").is_dir()
-        ):
+    candidates = [home / ".claude"]
+    known = home / "Library" / "Application Support" / "Juggle" / "profiles.json"
+    try:
+        for entry in json.loads(known.read_text()):
+            if entry.get("kind") == "cli" and entry.get("real"):
+                candidates.append(Path(entry["real"]))
+    except (OSError, ValueError, AttributeError):
+        pass
+    candidates += sorted(home.glob(".claude-*"))
+    found, seen = [], set()
+    for folder in candidates:
+        real = folder.resolve()
+        if real in seen or not folder.is_dir() or "backup" in folder.name:
+            continue
+        if folder == home / ".claude" or (folder / "settings.json").exists() or (folder / "projects").is_dir():
+            seen.add(real)
             found.append(folder)
     return found
 

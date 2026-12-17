@@ -9,25 +9,10 @@ import ApplicationServices
 /// so it notices when the answer ends.
 final class DesktopWatcher {
     static let bundleID = "com.anthropic.claudefordesktop"
-    static let defaultDataDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/Claude")
-
-    /// The data folder a running copy of the Claude app uses. A second copy (another account) is started
-    /// with --user-data-dir=<folder>; without it, the app uses its default folder.
+    /// The data folder a running copy of the Claude app uses, links followed (see `Profiles`). A second copy
+    /// (another account) is started with --user-data-dir=<folder>; without it, the app uses its default folder.
     static func dataDir(ofPID pid: pid_t) -> String {
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return defaultDataDir }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return defaultDataDir }
-        // The block holds: the argument count, the program's path, then each argument, ended by a zero byte.
-        let count = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
-        let parts = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true)
-        let flag = "--user-data-dir="
-        for part in parts.dropFirst().prefix(Int(max(count, 0))) {
-            let arg = String(decoding: part, as: UTF8.self)
-            if arg.hasPrefix(flag) { return (String(arg.dropFirst(flag.count)) as NSString).standardizingPath }
-        }
-        return defaultDataDir
+        Profiles.shared.saw(.desktop, Profiles.launchPath(ofPID: pid))
     }
 
     private weak var store: SessionStore?

@@ -69,29 +69,11 @@ final class HistoryScanner {
 
     // MARK: - Where to look
 
-    /// Claude Code config folders: ~/.claude and any ~/.claude-<name> (one per account, set with CLAUDE_CONFIG_DIR).
-    static func configDirs() -> [String] {
-        let home = NSHomeDirectory()
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
-        var seen = Set<String>()
-        return names
-            .filter { $0 == ".claude" || $0.hasPrefix(".claude-") }
-            .sorted()
-            .map { (home as NSString).appendingPathComponent($0) }
-            .filter { isDirectory($0 + "/projects") }
-            .filter { seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted }
-    }
+    /// Claude Code config folders, by real path: every one Juggle has seen in use (see `Profiles`).
+    static func configDirs() -> [String] { Profiles.shared.cliFolders() }
 
-    /// Data folders of the Claude desktop app: "Claude", and one more per extra copy (for example "Claude-Second").
-    private static func desktopDataDirs() -> [String] {
-        let base = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support")
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
-        return names
-            .filter { $0 == "Claude" || $0.hasPrefix("Claude-") }
-            .sorted()
-            .map { (base as NSString).appendingPathComponent($0) }
-            .filter { isDirectory($0 + "/claude-code-sessions") || isDirectory($0 + "/local-agent-mode-sessions") }
-    }
+    /// Data folders of the Claude desktop app, by real path: every one Juggle has seen in use.
+    private static func desktopDataDirs() -> [String] { Profiles.shared.desktopFolders() }
 
     private static func isDirectory(_ path: String) -> Bool {
         var isDir: ObjCBool = false
@@ -115,6 +97,7 @@ final class HistoryScanner {
     }
 
     private func collect() -> ([ScannedSession], AccountBook) {
+        Profiles.shared.lookAtRunning()
         let cutoff = Date().addingTimeInterval(-SessionStore.window)
         var known: [Account] = []
         var dirAccount: [String: Account] = [:]
@@ -286,7 +269,8 @@ final class HistoryScanner {
     /// inside the folder, or in the home folder for the default ~/.claude.
     private func account(ofConfigDir dir: String) -> Account? {
         var candidates = [dir + "/.claude.json"]
-        if (dir as NSString).lastPathComponent == ".claude" { candidates.append(NSHomeDirectory() + "/.claude.json") }
+        // (The default folder keeps its account in the home folder, not in itself.)
+        if dir == Profiles.defaultCLI { candidates.append(NSHomeDirectory() + "/.claude.json") }
         for path in candidates {
             let url = URL(fileURLWithPath: path)
             guard let modified = Self.modified(url) else { continue }

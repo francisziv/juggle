@@ -656,7 +656,7 @@ final class SessionStore: ObservableObject {
         if s.termProgram.isEmpty, let t = headers["x-term-program"], !t.isEmpty { s.termProgram = t }
         if let e = headers["x-entrypoint"], !e.isEmpty { s.entrypoint = e }
         if let path = p.transcriptPath, let range = path.range(of: "/projects/", options: .backwards) {
-            s.configDir = String(path[..<range.lowerBound])
+            s.configDir = Profiles.shared.saw(.cli, String(path[..<range.lowerBound]))
             if s.account.isEmpty { s.account = accounts.byConfigDir[s.configDir] ?? "" }
         }
     }
@@ -1007,6 +1007,11 @@ final class SessionStore: ObservableObject {
         var list = saved.sessions.filter {
             ($0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window) && !$0.id.hasPrefix("chrome-")
         }
+        // Folders are known by their real path (a list saved before that may name a link).
+        for i in list.indices {
+            if !list[i].dataDir.isEmpty { list[i].dataDir = Profiles.real(list[i].dataDir) }
+            if !list[i].configDir.isEmpty { list[i].configDir = Profiles.real(list[i].configDir) }
+        }
         // We can't know what kept running while Juggle was closed; a running session says so with its next step.
         for i in list.indices where list[i].status == .thinking {
             wereThinking.insert(list[i].id)
@@ -1113,15 +1118,21 @@ final class SessionStore: ObservableObject {
     /// Brings forward the copy of the Claude desktop app that uses this data folder, or starts it.
     private func openDesktopApp(dataDir: String) {
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
-        if let app = copies.first(where: { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir })
+        let folder = Profiles.real(dataDir)
+        // Folders are compared by real path: a copy started on a link to this folder uses it too.
+        if let app = copies.first(where: { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == folder })
             ?? (dataDir.isEmpty ? copies.first : nil) {
             app.activate(options: [.activateAllWindows])
             return
         }
-        if dataDir.isEmpty || dataDir == DesktopWatcher.defaultDataDir {
+        // No copy uses it: start one on it. (A plain `open` would bring forward whichever copy runs.)
+        if dataDir.isEmpty, copies.isEmpty {
             run("/usr/bin/open", ["-b", DesktopWatcher.bundleID])
+        } else if dataDir.isEmpty || folder == Profiles.defaultDesktop {
+            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID])
         } else {
-            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID, "--args", "--user-data-dir=\(dataDir)"])
+            let path = Profiles.shared.launchPath(ofDesktop: folder)
+            run("/usr/bin/open", ["-n", "-b", DesktopWatcher.bundleID, "--args", "--user-data-dir=\(path)"])
         }
     }
 
@@ -1129,8 +1140,8 @@ final class SessionStore: ObservableObject {
     private func openDesktopLink(_ link: String, dataDir: String, copy: pid_t? = nil) {
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
         let target = copies.first { $0.processIdentifier == copy }
-            ?? copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir }
-        if !dataDir.isEmpty, target == nil, !(copies.isEmpty && dataDir == DesktopWatcher.defaultDataDir) {
+            ?? copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == Profiles.real(dataDir) }
+        if !dataDir.isEmpty, target == nil, !(copies.isEmpty && Profiles.real(dataDir) == Profiles.defaultDesktop) {
             // The session's copy of the app isn't running (and a link would go to another copy): start it.
             openDesktopApp(dataDir: dataDir)
             return
