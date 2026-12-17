@@ -16,7 +16,7 @@ enum Theme {
     static let violetLight = Color(hex: 0x9D85FF)
     static let violetText = Color(hex: 0xB9A8FF)
     static let secondary = Color(hex: 0xA59FB8)
-    static let chipText = Color(hex: 0xD8D2EA)
+    static let chipText = Color(hex: 0xDCD7EE)
     /// Claude's orange: Claude's side of things (it is working; it has something new for you).
     /// Violet is your side: a session needs you.
     static let claude = Color(hex: 0xD97757)
@@ -77,11 +77,11 @@ extension EnvironmentValues {
 
 /// What a Juggle surface (the list, a pop-up) is made of: Liquid Glass in Juggle's tint with a lit rim
 /// and a shadow round it; where there is no Liquid Glass, the solid panel colour with a hairline round it
-/// and a shadow under it. `alert` outlines it in violet.
+/// and a shadow under it. A surface is never outlined in a colour: that reads as "this has the keyboard".
+/// What needs you says so on the session itself.
 struct Surface<S: InsettableShape>: ViewModifier {
     let shape: S
     var outline: Color = Theme.ring
-    var alert = false
     var shadow: (opacity: Double, radius: CGFloat, y: CGFloat) = (0.32, 9, 4)
 
     private static var rim: LinearGradient {
@@ -94,13 +94,11 @@ struct Surface<S: InsettableShape>: ViewModifier {
                 .clipShape(shape)
                 .juggleGlass(in: shape)
                 // The glass's edge: a rim that catches the light from above.
-                .overlay(shape.strokeBorder(Self.rim, lineWidth: 1).opacity(alert ? 0 : 1))
-                .overlay(shape.strokeBorder(Theme.violet, lineWidth: 1.5).opacity(alert ? 1 : 0))
+                .overlay(shape.strokeBorder(Self.rim, lineWidth: 1))
                 // The shadows of the shape with the shape itself cut out, so nothing dark is behind the glass.
                 .background(
                     ZStack {
                         shape.fill(Color.black)
-                            .shadow(color: Theme.violet.opacity(alert ? 0.45 : 0), radius: 10)
                             .shadow(color: .black.opacity(shadow.opacity * 0.75), radius: shadow.radius, x: 0, y: shadow.y)
                         shape.fill(Color.black).blendMode(.destinationOut)
                     }
@@ -110,11 +108,10 @@ struct Surface<S: InsettableShape>: ViewModifier {
             content
                 .background(Theme.panel)
                 .clipShape(shape)
-                .overlay(shape.strokeBorder(alert ? Theme.violet : outline, lineWidth: alert ? 1.5 : 1))
+                .overlay(shape.strokeBorder(outline, lineWidth: 1))
                 // The shadows come from this plain shape, not from the content, so they are cheap to animate.
                 .background(
                     shape.fill(Theme.panel)
-                        .shadow(color: Theme.violet.opacity(alert ? 0.45 : 0), radius: 10)
                         .shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, x: 0, y: shadow.y)
                 )
         }
@@ -128,11 +125,12 @@ extension View {
 }
 
 /// The colours of small text that are lighter on Liquid Glass than on the solid panel: a bright page
-/// behind the glass lifts it, and each of these stays above 4.5:1 on it even with a blank white page there.
+/// behind the glass lifts it, and each of these stays above 4.5:1 on it even with a blank white page
+/// there, on the glass itself and on the plates laid on it (a row under the mouse, a card).
 enum Ink {
     /// Second lines and quiet symbols.
     case quiet
-    /// "Thinking", and what else is said in Claude's orange.
+    /// "Working", and what else is said in Claude's orange.
     case working
     /// "Needs you".
     case needsYou
@@ -140,8 +138,8 @@ enum Ink {
     var colour: Color {
         let onGlass = Theme.glassAvailable
         switch self {
-        case .quiet: return onGlass ? Color(hex: 0xD4CEE8) : Theme.secondary
-        case .working: return onGlass ? Color(hex: 0xF6BDA8) : Theme.claudeText
+        case .quiet: return onGlass ? Color(hex: 0xDCD7EE) : Theme.secondary
+        case .working: return onGlass ? Color(hex: 0xFBCDBB) : Theme.claudeText
         case .needsYou: return onGlass ? Color(hex: 0xDCD3FF) : Theme.violetText
         }
     }
@@ -198,6 +196,12 @@ struct WidgetButton: View {
     }
 
     var body: some View {
+        // Nothing is drawn (and nothing moves) while the button is not on screen: hidden, or the
+        // side strip is showing instead.
+        if controller.style == .button && controller.widgetShown { button }
+    }
+
+    @ViewBuilder private var button: some View {
         let needsYou = store.waitingCount > 0
         ZStack {
             disc
@@ -261,7 +265,7 @@ struct CountBadge: View {
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 11, weight: .heavy, design: .rounded))
+            .font(.system(size: 11, weight: .bold))
             .monospacedDigit()
             .foregroundColor(Theme.panel)
             .padding(.horizontal, 5)
@@ -279,18 +283,30 @@ struct WidgetMenu: View {
     @ObservedObject var controller: PanelController
 
     var body: some View {
-        Button("Remove finished sessions") { store.clearDone() }
-            .disabled(!store.sessions.contains { $0.status == .done && !$0.pinned })
-        Button("Remove all sessions…") { RemoveAllSessions.confirm(store) }
-            .disabled(store.sessions.isEmpty)
-        Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
-        Toggle("Keep the list open", isOn: $controller.keepListOpen)
-        Toggle("Group by account", isOn: $store.grouped)
-        Button(controller.style == .strip ? "Show as a round button" : "Show as a side strip") {
-            controller.style = controller.style == .strip ? .button : .strip
+        // The same items, in the same words and order, as the menu bar icon's menu.
+        Button("Hide Widget") { controller.toggleVisibility() }
+            .keyboardShortcut("j", modifiers: [.control, .option])
+        Divider()
+        Picker("Show As", selection: $controller.style) {
+            Text("Side Strip").tag(WidgetStyle.strip)
+            Text("Round Button").tag(WidgetStyle.button)
         }
-        Toggle("Watch Claude desktop chats (beta)", isOn: $store.watchDesktop)
-        Button("Save Claude app debug snapshot") { store.saveDesktopDebugSnapshot() }
+        .pickerStyle(.inline)
+        Divider()
+        Picker("List", selection: $controller.keepListOpen) {
+            Text("Opens on Hover").tag(false)
+            Text("Always Open").tag(true)
+        }
+        .pickerStyle(.inline)
+        Divider()
+        Toggle("Group by Account", isOn: $store.grouped)
+        Button("Clear Finished Sessions") { store.clearDone() }
+        Button("Remove All Sessions…") { RemoveAllSessions.confirm(store) }
+            .disabled(store.sessions.isEmpty)
+        Toggle("Watch Claude Desktop Chats (Beta)", isOn: $store.watchDesktop)
+        if store.watchDesktop {
+            Button("Save Claude App Debug Snapshot") { store.saveDesktopDebugSnapshot() }
+        }
         Divider()
         Button("Quit Juggle") { NSApp.terminate(nil) }
     }
@@ -343,20 +359,27 @@ struct SessionList: View {
                         } else {
                             GroupHeader(group: group, folded: folded, bare: compact) { store.toggleFold(group.label) }
                         }
+                        let rows = folded ? [] : group.sessions
                         VStack(spacing: Metrics.rowSpacing) {
-                            ForEach(folded ? [] : group.sessions) { session in
+                            ForEach(rows) { session in
                                 SessionRow(session: session, compact: compact, loose: !group.headed,
                                            armed: controller.rowButtonsArmed,
                                            action: { go(to: session) },
                                            onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
+                                .equatable()
+                                .transition(.opacity)
                                 .contextMenu {
-                                    Button(session.pinned ? "Unpin" : "Pin to top") { store.togglePin(session.id) }
-                                    Button("Remove from list") { store.remove(session.id) }
+                                    Button(session.pinned ? "Unpin" : "Pin to Top") { store.togglePin(session.id) }
+                                    Button("Remove from List") { store.remove(session.id) }
+                                    Divider()
                                     WidgetMenu(store: store, controller: controller)
                                 }
                             }
                         }
+                        // A session that changes place (it needs you, it finished) moves there, and a
+                        // folded group's rows fade, instead of the list jumping from one order to the next.
+                        .animation(PanelController.reduceMotion ? nil : PanelController.stripMotion, value: rows.map(\.id))
                     }
                 }
                 .padding(.horizontal, Metrics.gutter)
@@ -387,7 +410,7 @@ struct SessionList: View {
         .offset(x: tuck)
         .allowsHitTesting(!compact) // the strip only shows; it opens before anything in it can be clicked
         // (The shadow stays within the room the window leaves around the list.)
-        .modifier(Surface(shape: shape, outline: Theme.violetText.opacity(0.18), alert: compact && store.waitingCount > 0,
+        .modifier(Surface(shape: shape, outline: Theme.violetText.opacity(0.18),
                           shadow: compact ? (0.3, 9, 4) : (0.34, 12, 6)))
         .contextMenu { WidgetMenu(store: store, controller: controller) }
     }
@@ -526,24 +549,27 @@ struct GroupHeader: View {
                     .frame(width: Metrics.symbol)
                     // Closed to a strip, an arrow would say "scroll". There a group is a short line
                     // between icons, and a folded one three dots in the colour of what is going on inside.
-                    .overlay { stripSign.opacity(bare ? 1 : 0) }
+                    // (Raised a little: centred in the air between the icons above and below it.)
+                    .overlay { stripSign.offset(y: -2).opacity(bare ? 1 : 0) }
                 Text(group.label)
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // The name first (the chips give way to it), but folded it leaves room for at least one.
+                    .frame(maxWidth: folded ? 170 : .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                     .besideIcons()
                 Spacer(minLength: 6)
                 if folded {
-                    if group.waiting > 0 {
-                        chip("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", text: .white, fill: Theme.violet)
+                    // As many of the chips as fit beside the name, the most pressing first.
+                    ViewThatFits(in: .horizontal) {
+                        chips(upTo: 4)
+                        chips(upTo: 3)
+                        chips(upTo: 2)
+                        chips(upTo: 1)
                     }
-                    if group.thinking > 0 {
-                        chip("\(group.thinking) working", text: Ink.working.colour, fill: Theme.raised)
-                    }
-                    if group.unseen > 0 {
-                        chip("\(group.unseen) unseen", text: Ink.working.colour, fill: Theme.claude.opacity(0.16))
-                    }
-                    chip("\(group.sessions.count)", text: Theme.chipText, fill: Theme.raised)
+                    .besideIcons()
                 }
             }
             .foregroundColor(hovering ? .white : Theme.chipText)
@@ -565,6 +591,18 @@ struct GroupHeader: View {
             }
         } else {
             Hairline()
+        }
+    }
+
+    /// What is going on inside a folded group, most pressing first: needs you, working, unseen, how many.
+    private func chips(upTo limit: Int) -> some View {
+        var all: [(String, Color, Color)] = []
+        if group.waiting > 0 { all.append(("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", .white, Theme.violetFill)) }
+        if group.thinking > 0 { all.append(("\(group.thinking) working", Ink.working.colour, Theme.raised)) }
+        if group.unseen > 0 { all.append(("\(group.unseen) unseen", Ink.working.colour, Theme.claude.opacity(0.16))) }
+        all.append(("\(group.sessions.count)", Theme.chipText, Theme.raised))
+        return HStack(spacing: 6) {
+            ForEach(Array(all.prefix(limit).enumerated()), id: \.offset) { _, c in chip(c.0, text: c.1, fill: c.2) }
         }
     }
 
@@ -836,7 +874,7 @@ struct SearchBox: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.searchField)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.raised).opacity(bare ? 0 : 1))
+        .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.raised).opacity(bare ? 0 : 1))
     }
 }
 
@@ -848,6 +886,7 @@ struct SearchBox: View {
 struct JuggleMark: View {
     /// How many sessions are working right now.
     var working: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Thickness of the path when the mark is drawn this wide.
     static func lineWidth(for width: CGFloat) -> CGFloat { max(width * 0.05, 1.3) }
@@ -867,7 +906,9 @@ struct JuggleMark: View {
 
     var body: some View {
         let active = working > 0
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !active)) { timeline in
+        // 30 frames a second: the balls move slowly, and each frame is a pass over the whole window.
+        // With Reduce Motion they are drawn where they are and stay there.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { timeline in
             Canvas { context, size in
                 let w = size.width, h = size.height
                 let reach = w * 0.37
@@ -971,7 +1012,7 @@ struct ClaudeSpark: View {
     }
 }
 
-struct SessionRow: View {
+struct SessionRow: View, Equatable {
     let session: Session
     /// Only the icon will show (side strip, closed): no background, and the "unseen" dot on the icon.
     var compact = false
@@ -986,11 +1027,19 @@ struct SessionRow: View {
     @State private var hoveringClose = false
     @State private var hoveringPin = false
 
-    /// The remove and pin buttons, side by side. Their glyphs sit in 24 pt of room each, so the two reach
-    /// `overhang` past the row's text for the last glyph (the pin, there also at rest on a pinned row)
-    /// to end on the list's right margin; `buttons` is what they cover of the text's width.
+    /// The remove and pin buttons, side by side with a little air between them (two small targets
+    /// that do different things). Their glyphs sit in 24 pt of room each, so the two reach `overhang`
+    /// past the row's text for the last glyph (the pin, there also at rest on a pinned row) to end on
+    /// the list's right margin; `buttons` is what they cover of the text's width.
     private static let overhang: CGFloat = -7
-    private static let buttons: CGFloat = 48 + overhang
+    private static let buttonGap: CGFloat = 4
+    private static let buttons: CGFloat = 48 + buttonGap + overhang
+
+    /// A row is drawn again only when what it shows changed (the list around it changes often: a
+    /// working session reports many times a minute). The actions only ever act on `session`.
+    static func == (a: SessionRow, b: SessionRow) -> Bool {
+        a.session == b.session && a.compact == b.compact && a.loose == b.loose && a.armed == b.armed
+    }
 
     var body: some View {
         let showButtons = hovering && armed
@@ -1000,9 +1049,11 @@ struct SessionRow: View {
                 StatusDot(status: session.status, size: Metrics.symbol, unseen: session.unseen, failed: session.failed,
                           lifted: hovering && !compact)
                     .id(session.status) // restart the animation when the status changes
+                    // A new state comes in over the old one instead of replacing it in one frame.
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
                     // The "unseen" dot rides on the icon, closed and open alike: there are as many dots
-                    // as the count of unseen sessions says.
-                    .modifier(UnseenMark(shown: session.unseen))
+                    // as the count of unseen sessions says. (A session that needs you says so already.)
+                    .modifier(UnseenMark(shown: session.marked))
                 // Under no group header, the row's own line says where the session lives.
                 SessionText(session: session, origin: loose ? session.originLabel : nil)
                     .help(loose ? session.groupLabel : "")
@@ -1022,24 +1073,28 @@ struct SessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // (Closed to a strip its words are out of sight, not out of reach: the row still says them.)
+        .accessibilityLabel("\(session.shownTitle), \(session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
         // One place at the end of the row. At rest: the pin of a pinned session. While the mouse is on
         // the row: the remove button and, in that same place, the pin button. All end on the list's
         // right margin.
         .overlay(alignment: .trailing) {
             ZStack(alignment: .trailing) {
+                // (In the very place, and at the size, of the pin button that replaces it under the mouse.)
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .ink(.quiet)
-                    .padding(.trailing, -2) // (the glyph has air on its right: this puts its ink on the margin)
+                    .frame(width: 24, height: 24)
+                    .padding(.trailing, Self.overhang)
                     .opacity(session.pinned && !showButtons ? 1 : 0)
-                HStack(spacing: 0) {
+                HStack(spacing: Self.buttonGap) {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(hoveringClose ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
-                            .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
-                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(hoveringClose ? 0.14 : 0)))
+                            .contentShape(Circle().inset(by: 2))
                     }
                     .buttonStyle(.plain)
                     .onHover { hoveringClose = $0 }
@@ -1050,8 +1105,8 @@ struct SessionRow: View {
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(hoveringPin ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
-                            .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
-                            .contentShape(Circle())
+                            .background(Circle().fill(Color.white.opacity(hoveringPin ? 0.14 : 0)))
+                            .contentShape(Circle().inset(by: 2))
                     }
                     .buttonStyle(.plain)
                     .onHover { hoveringPin = $0 }
@@ -1065,22 +1120,31 @@ struct SessionRow: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.row)
-        .background(background.opacity(compact ? 0 : 1))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // A session that needs you has its plate in the closed strip too: a tile behind its icon, which
+        // widens to the whole row as the list opens. It is how the strip says "this one needs you".
+        .background(alignment: .leading) {
+            plate
+                .frame(maxWidth: compact ? Metrics.row : .infinity)
+                .opacity(compact && session.status != .waiting ? 0 : 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous))
+        // The plate and the buttons come at once under the mouse, and leave gently after it.
+        .animation(hovering ? nil : .easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.2), value: session.status)
         .onHover { hovering = $0 }
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }
 
-    @ViewBuilder private var background: some View {
+    @ViewBuilder private var plate: some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous)
         if session.status == .waiting {
-            LinearGradient(
-                colors: [Theme.violet.opacity(0.20), Theme.violet.opacity(0.07)],
+            let lit = hovering || compact
+            shape.fill(LinearGradient(
+                colors: [Theme.violet.opacity(lit ? 0.30 : 0.20), Theme.violet.opacity(lit ? 0.14 : 0.07)],
                 startPoint: .leading, endPoint: .trailing
-            )
-        } else if hovering {
-            Theme.raised
+            ))
         } else {
-            Color.clear
+            shape.fill(Theme.raised).opacity(hovering ? 1 : 0)
         }
     }
 }
@@ -1110,7 +1174,7 @@ struct SessionText: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.shownTitle), \(extra ?? session.statusLabel)\(session.unseen ? ", changed since you last looked" : "")")
+        .accessibilityLabel("\(session.shownTitle), \(extra ?? session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
     }
 
     /// The second line: what state it is in (in that state's colour; a finished session's icon says it
@@ -1212,10 +1276,16 @@ struct Bead: View {
 /// The plate under one of Juggle's own symbols (its mark, a card's sign). Square-cornered where the
 /// sessions' icons are round: circles are sessions, squares are Juggle.
 struct Tile: View {
+    /// Solid violet, lit from above: Juggle's own sign that something needs you.
+    var filled = false
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        shape.fill(LinearGradient(colors: [Theme.violetText.opacity(0.16), Theme.violetText.opacity(0.06)], startPoint: .top, endPoint: .bottom))
-            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.03)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        let fill = filled ? [Color(hex: 0x9580FF), Color(hex: 0x6040E8)] : [Theme.violetText.opacity(0.16), Theme.violetText.opacity(0.06)]
+        shape.fill(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom))
+            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(filled ? 0.4 : 0.28), .white.opacity(filled ? 0.02 : 0.03)],
+                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: Theme.violet.opacity(filled ? 0.35 : 0), radius: 3, x: 0, y: 1)
             .frame(width: Metrics.symbol, height: Metrics.symbol)
     }
 }
@@ -1243,7 +1313,7 @@ struct ToastCallouts: View {
                 Callout(item: item, model: model)
                     .offset(y: (model.slots[item.id] ?? Metrics.markSlot) - Metrics.callout / 2)
                     // It comes out of the strip and goes back into it.
-                    .transition(.offset(x: model.onRight ? -14 : 14).combined(with: .opacity))
+                    .transition(PanelController.reduceMotion ? .opacity : .offset(x: model.onRight ? -14 : 14).combined(with: .opacity))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.onRight ? .topLeading : .topTrailing)
@@ -1257,13 +1327,13 @@ struct Callout: View {
     @ObservedObject var model: ToastModel
     @State private var hovering = false
     /// No wider than this: it lies over what you are working on.
-    private static let widest: CGFloat = 260
+    private static let widest: CGFloat = 300
 
     var body: some View {
         let waiting = item.session.status == .waiting
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(item.session.shownTitle)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1302,7 +1372,8 @@ struct Callout: View {
             .help("Dismiss")
             .accessibilityLabel("Dismiss")
         }
-        .modifier(Surface(shape: Capsule(), alert: waiting, shadow: (0.32, 8, 3)))
+        .background(waiting ? Capsule().fill(Self.needsYou) : nil)
+        .modifier(Surface(shape: Capsule(), shadow: (0.32, 8, 3)))
         .contentShape(Capsule())
         .onHover {
             hovering = $0
@@ -1314,6 +1385,10 @@ struct Callout: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.onOpen?(item) }
     }
+
+    /// The violet plate of a session that needs you, as its row has it in the list.
+    static let needsYou = LinearGradient(colors: [Theme.violet.opacity(0.30), Theme.violet.opacity(0.10)],
+                                         startPoint: .leading, endPoint: .trailing)
 }
 
 /// The pop-ups next to the closed widget, one per session that just stopped. They stack the way
@@ -1346,7 +1421,7 @@ struct ToastStack: View {
                     .opacity(index < Self.limit ? 1 : 0)
                     .zIndex(Double(100 - index))
                     // It comes from the button's side and leaves the same way.
-                    .transition(.offset(y: -away * Metrics.toast * 0.9).combined(with: .opacity))
+                    .transition(PanelController.reduceMotion ? .opacity : .offset(y: -away * Metrics.toast * 0.9).combined(with: .opacity))
             }
         }
         .frame(width: Metrics.toastWidth,
@@ -1404,7 +1479,8 @@ struct ToastCard: View {
             .help("Dismiss")
             .accessibilityLabel("Dismiss")
         }
-        .modifier(Surface(shape: RoundedRectangle(cornerRadius: 20, style: .continuous), alert: session.status == .waiting))
+        .background(session.status == .waiting ? RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Callout.needsYou) : nil)
+        .modifier(Surface(shape: RoundedRectangle(cornerRadius: 22, style: .continuous)))
         .offset(x: drag)
         .opacity(1 - Double(min(drag / 160, 0.6)))
         .contentShape(Rectangle())
@@ -1437,11 +1513,13 @@ struct WaitingCard: View {
 
     var body: some View {
         HStack(spacing: Metrics.symbolGap) {
-            // (A tile, not a violet disc: in the closed strip a disc would read as one more session.)
-            Tile().overlay(
+            // (A tile, not a disc: in the closed strip a disc would read as one more session. Violet
+            // and solid, as the icon of a session that needs you is.)
+            Tile(filled: true).overlay(
                 Image(systemName: "bell.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.violetText)
+                    .foregroundColor(.white)
+                    .shadow(color: .black.opacity(0.2), radius: 0, x: 0, y: 1)
             )
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1451,7 +1529,7 @@ struct WaitingCard: View {
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
                     Text("\(session.shownTitle) · \(session.elapsed(at: ctx.date))")
                         .font(.system(size: 11))
-                        .foregroundColor(Color(hex: 0xC9C2DC))
+                        .ink(.quiet)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -1462,17 +1540,16 @@ struct WaitingCard: View {
                 Text("Jump")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.violetFill))
+                    .frame(width: 56, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.violetFill))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous))
     }
 }
 
@@ -1487,7 +1564,7 @@ struct PermissionCard: View {
             Tile().overlay(
                 Image(systemName: "hand.raised")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Theme.violetText)
+                    .foregroundColor(Ink.needsYou.colour)
             )
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1496,7 +1573,7 @@ struct PermissionCard: View {
                     .foregroundColor(.white)
                 Text("Turn on Juggle in Accessibility")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(hex: 0xC9C2DC))
+                    .ink(.quiet)
                     .lineLimit(1)
             }
             .besideIcons()
@@ -1505,36 +1582,43 @@ struct PermissionCard: View {
                 Text("Open")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.violetFill))
+                    .frame(width: 56, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.violetFill))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
+        .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
     }
 }
 
 /// The orange dot of a session that changed since you last went to it, on its icon's top right. A gap
-/// is cut out of the icon around it, so the dot stands clear on any surface.
+/// is cut out of the icon around it, so the dot stands clear on any surface. (Cut by masking the icon:
+/// a gap blended out of the icon would show the glass's own lighter layer through it, a pale ring.)
 struct UnseenMark: ViewModifier {
     let shown: Bool
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .topTrailing) {
-                Circle().frame(width: 12, height: 12).offset(x: 2.5, y: -2.5)
-                    .blendMode(.destinationOut)
-                    .opacity(shown ? 1 : 0)
-            }
-            .compositingGroup()
+            .mask { Notch(cut: shown).fill(style: FillStyle(eoFill: true)) }
             .overlay(alignment: .topTrailing) {
                 Circle().fill(Theme.claude).frame(width: 8, height: 8).offset(x: 0.5, y: -0.5)
+                    .scaleEffect(shown ? 1 : 0.4)
                     .opacity(shown ? 1 : 0)
             }
+            .animation(PanelController.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: shown)
+    }
+
+    /// Everything round the icon (with room for its shadow), less the 12 pt circle round the dot.
+    private struct Notch: Shape {
+        var cut: Bool
+        func path(in rect: CGRect) -> Path {
+            var path = Path(rect.insetBy(dx: -16, dy: -16))
+            if cut { path.addEllipse(in: CGRect(x: rect.maxX - 9.5, y: rect.minY - 2.5, width: 12, height: 12)) }
+            return path
+        }
     }
 }
 

@@ -20,7 +20,9 @@ swift build -c release
 
 echo "2/4 Installing the app to ~/Applications…"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Juggle "$APP/Contents/MacOS/Juggle"
+# (Put in place in one step: a copy written over the running app could take it down mid-save.)
+cp .build/release/Juggle "$APP/Contents/MacOS/Juggle.new"
+mv -f "$APP/Contents/MacOS/Juggle.new" "$APP/Contents/MacOS/Juggle"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

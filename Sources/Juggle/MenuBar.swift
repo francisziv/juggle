@@ -21,10 +21,11 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         item.menu = menu
         // Next to the icon: how many sessions are waiting for you (nothing when none is).
-        watching = store.$sessions.receive(on: DispatchQueue.main).sink { [weak self] sessions in
-            let waiting = sessions.filter { $0.status == .waiting }.count
-            self?.item.button?.title = waiting > 0 ? " \(waiting)" : ""
-        }
+        watching = store.$sessions
+            .map { $0.filter { $0.status == .waiting }.count }
+            .removeDuplicates() // (the list changes many times a minute; this number seldom does)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] waiting in self?.item.button?.title = waiting > 0 ? " \(waiting)" : "" }
     }
 
     /// The menu is put together each time it opens, so it always shows how things stand.
@@ -53,8 +54,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         add(to: menu, "Group by Account", #selector(toggleGroups)).state = store.grouped ? .on : .off
-        add(to: menu, "Remove Finished Sessions", store.sessions.contains { $0.status == .done && !$0.pinned }
-            ? #selector(clearFinished) : nil)
+        add(to: menu, "Clear Finished Sessions", #selector(clearFinished))
         add(to: menu, "Remove All Sessions…", store.sessions.isEmpty ? nil : #selector(clearAll))
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop)).state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())

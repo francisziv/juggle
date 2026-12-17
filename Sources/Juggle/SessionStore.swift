@@ -6,7 +6,7 @@ enum SessionStatus: String, Codable {
 
     var label: String {
         switch self {
-        case .thinking: return "Thinking"
+        case .thinking: return "Working"
         case .waiting: return "Needs you"
         case .done: return "Done"
         }
@@ -66,6 +66,8 @@ struct Session: Identifiable, Equatable, Codable {
     var desktopKey: String = ""
     /// It finished or asked for the user, and the user hasn't gone to it since.
     var unseen: Bool = false
+    /// Marked as changed-and-not-looked-at. A session that needs you already says so more loudly.
+    var marked: Bool { unseen && status != .waiting }
     /// Claude Code hooks report this session's status (so nothing else should guess it).
     var hooked: Bool = false
     /// Set when the user pinned the session. (Optional, so lists saved before pinning existed still load.)
@@ -93,7 +95,7 @@ struct Session: Identifiable, Equatable, Codable {
 
     var project: String { (cwd as NSString).lastPathComponent }
 
-    static let failedLabel = "Stopped on an error"
+    static let failedLabel = "Hit an error"
 
     /// Its state in words ("Thinking", "Needs you", "Done"; "Stopped on an error").
     var statusLabel: String { failed && status == .done ? Session.failedLabel : status.label }
@@ -159,11 +161,12 @@ struct Session: Identifiable, Equatable, Codable {
     func elapsed(at now: Date) -> String {
         let s = max(0, Int(now.timeIntervalSince(since)))
         let text: String
-        if s < 60 { text = "now" }
+        // (A session that has just finished says so: a bare "now" would read as still going.)
+        if s < 60 { return status == .done ? "just now" : "now" }
         else if s < 3600 { text = "\(s / 60)m" }
         else if s < 48 * 3600 { text = "\(s / 3600)h" }
         else { text = "\(s / 86400)d" }
-        return status == .done && text != "now" ? text + " ago" : text
+        return status == .done ? text + " ago" : text
     }
 
     func matches(_ words: [String]) -> Bool {
@@ -183,12 +186,13 @@ struct HookPayload: Decodable {
     var cwd: String?
     var prompt: String?
     var message: String?
+    /// What kind of notification (hook event "Notification"): "permission_prompt", "idle_prompt", ...
+    var notificationType: String?
     var transcriptPath: String?
     // Sent by the Chrome extension (events "ExternalStatus" and "ExternalList").
     var status: String?
     var title: String?
     var url: String?
-    var source: String?
     var account: String?
     var sessions: [ExternalItem]?
     /// The chat's tab is in front and focused: the user is looking at it.
@@ -211,7 +215,7 @@ struct SessionGroup: Identifiable {
 
     var waiting: Int { sessions.filter { $0.status == .waiting }.count }
     var thinking: Int { sessions.filter { $0.status == .thinking }.count }
-    var unseen: Int { sessions.filter(\.unseen).count }
+    var unseen: Int { sessions.filter(\.marked).count }
 }
 
 final class SessionStore: ObservableObject {
@@ -312,6 +316,7 @@ final class SessionStore: ObservableObject {
         exitWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             self?.watchExits()
         }
+        exitWatch?.tolerance = 1
         // Sessions already on this Mac are listed right away, then the list is refreshed every minute.
         history.onResult = { [weak self] found, book in
             guard let self else { return }
@@ -328,12 +333,11 @@ final class SessionStore: ObservableObject {
         if watchDesktop { desktopWatcher?.setEnabled(true) }
     }
 
-    var firstWaiting: Session? { sessions.first { $0.status == .waiting } }
     var waitingCount: Int { sessions.filter { $0.status == .waiting }.count }
     /// How many sessions are working right now.
     var thinkingCount: Int { sessions.filter { $0.status == .thinking }.count }
     /// Sessions that changed while the user wasn't in them.
-    var unseenCount: Int { sessions.filter(\.unseen).count }
+    var unseenCount: Int { sessions.filter(\.marked).count }
 
     /// The list as shown: filtered by the search box and, if asked for, grouped by where each session
     /// lives and its account.
@@ -421,18 +425,34 @@ final class SessionStore: ObservableObject {
             // let pass, so the list is not sorted, drawn and saved again many times a second. (A session
             // counts as stalled after minutes of silence, so its clock need not be exact.)
             if let s = sessions.first(where: { $0.id == id }), s.status == .thinking, !s.failed,
-               now.timeIntervalSince(s.lastUpdate) < 20 { return }
+               now.timeIntervalSince(s.lastUpdate) < 60 { return }
             update(id, payload: p, headers: headers, now: now) { s in
                 s.status = .thinking
                 s.failed = false
             }
         case "Notification":
-            let msg = (p.message ?? "").lowercased()
-            // "Claude is waiting for your input" fires ~60s after a finished turn:
-            // that's not a real question, so a finished session stays "Done".
-            if msg.contains("waiting for your input"),
-               sessions.first(where: { $0.id == id })?.status == .done { return }
-            upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
+            switch p.notificationType {
+            case "permission_prompt"?, "elicitation_dialog"?, "elicitation_url_dialog"?, "agent_needs_input"?:
+                upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
+            case "idle_prompt"?:
+                // "Finished about a minute ago and nothing typed since": no question. If the session
+                // still shows as working, its turn was interrupted (that sends no "Stop"): it is over,
+                // and the user, who stopped it, knows.
+                settle(id, payload: p, headers: headers, now: now)
+            case .some:
+                return // signed in, a background agent finished, ...: nothing that waits for the user
+            case nil:
+                // A Claude Code that does not say which kind. "Claude is waiting for your input" comes
+                // about a minute after a turn: not a question, so a finished session stays as it is.
+                let msg = (p.message ?? "").lowercased()
+                if msg.contains("waiting for your input") {
+                    settle(id, payload: p, headers: headers, now: now)
+                    return
+                }
+                upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
+            }
+        case "Interrupt":
+            settle(id, payload: p, headers: headers, now: now)
         case "Stop":
             update(id, payload: p, headers: headers, now: now) { s in
                 s.status = .done
@@ -555,6 +575,19 @@ final class SessionStore: ObservableObject {
             s.configDir = String(path[..<range.lowerBound])
             if s.account.isEmpty { s.account = accounts.byConfigDir[s.configDir] ?? "" }
         }
+    }
+
+    /// The session's turn is over without an answer to announce (the user interrupted it): a working
+    /// session becomes a finished one, quietly. Any other is left as it is.
+    private func settle(_ id: String, payload p: HookPayload, headers: [String: String], now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }), sessions[i].status == .thinking else { return }
+        var list = sessions
+        fill(&list[i], from: p, headers: headers)
+        list[i].status = .done
+        list[i].failed = false
+        list[i].since = now
+        list[i].lastUpdate = now
+        sessions = sorted(list)
     }
 
     private func update(_ id: String, payload p: HookPayload, headers: [String: String], now: Date,
@@ -691,8 +724,9 @@ final class SessionStore: ObservableObject {
         sessions = sorted(list)
     }
 
-    /// Removes the finished rows. Pinned sessions are kept: pinning says "I want this one around".
-    func clearDone() { dismiss { $0.status == .done && !$0.pinned } }
+    /// Pinned sessions are kept: pinning says "I want this one around". So are those that finished
+    /// without your having looked at them: clearing is for what you are done with.
+    func clearDone() { dismiss { $0.status == .done && !$0.pinned && !$0.unseen } }
 
     /// Removes every row, pinned ones too. Each comes back only if its session has new activity.
     func clearAll() { dismiss { _ in true } }
@@ -845,6 +879,24 @@ final class SessionStore: ObservableObject {
     private struct Saved: Codable {
         var sessions: [Session]
         var dismissed: [String: Date]
+
+        init(sessions: [Session], dismissed: [String: Date]) {
+            self.sessions = sessions
+            self.dismissed = dismissed
+        }
+
+        /// One session this build cannot read (written by a newer one, say) costs that session, not
+        /// the whole list with its pins and removals.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sessions = try container.decode([Lenient].self, forKey: .sessions).compactMap(\.session)
+            dismissed = (try? container.decode([String: Date].self, forKey: .dismissed)) ?? [:]
+        }
+
+        private struct Lenient: Decodable {
+            let session: Session?
+            init(from decoder: Decoder) throws { session = try? Session(from: decoder) }
+        }
     }
 
     private static var stateURL: URL {
@@ -853,8 +905,13 @@ final class SessionStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: Self.stateURL),
-              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        guard let data = try? Data(contentsOf: Self.stateURL) else { return }
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
+            // Not readable at all: set it aside instead of saving a fresh list over it.
+            let aside = Self.stateURL.deletingLastPathComponent().appendingPathComponent("state.bad.json")
+            _ = try? FileManager.default.replaceItemAt(aside, withItemAt: Self.stateURL)
+            return
+        }
         let now = Date()
         dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
         var list = saved.sessions.filter {
@@ -936,19 +993,21 @@ final class SessionStore: ObservableObject {
             return
         }
         // A terminal session. If it's still open, bring its terminal forward.
-        if let pid = livePID(of: s) {
-            if let app = owningApp(of: pid) {
-                remember(terminal: app.bundleIdentifier)
-                // Its own tab, where the terminal lets us pick one; else the terminal as it is.
-                if !focusTerminalTab(of: pid, in: app) { app.activate(options: [.activateAllWindows]) }
-            }
+        let pid = livePID(of: s)
+        if let pid, let app = owningApp(of: pid) {
+            remember(terminal: app.bundleIdentifier)
+            // Its own tab, where the terminal lets us pick one; else the terminal as it is.
+            if !focusTerminalTab(of: pid, in: app) { app.activate(options: [.activateAllWindows]) }
             return
         }
-        if !s.appBundle.isEmpty, s.status != .done,
+        // Running, but under no app we can find from its process (inside tmux or screen, say): the
+        // terminal it was started from, as it is.
+        if !s.appBundle.isEmpty, pid != nil || s.status != .done,
            let app = NSRunningApplication.runningApplications(withBundleIdentifier: s.appBundle).first {
             app.activate(options: [.activateAllWindows])
             return
         }
+        if pid != nil { return } // still running: never start a second one beside it
         resumeInTerminal(s)
     }
 
@@ -1106,10 +1165,7 @@ final class SessionStore: ObservableObject {
         default:
             return false
         }
-        var error: NSDictionary?
-        let result = NSAppleScript(source: script)?.executeAndReturnError(&error)
-        if let error { NSLog("Juggle: terminal tab lookup failed: \(error)") }
-        return result?.stringValue == "ok"
+        return runScript(script, what: "terminal tab lookup") == "ok"
     }
 
     /// The app whose window the process runs in: the first regular app among its parents.
@@ -1144,7 +1200,7 @@ final class SessionStore: ObservableObject {
         let account = !s.configDir.isEmpty && s.configDir != defaultDir
             ? "export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))" : "unset CLAUDE_CONFIG_DIR"
         // The program by its path where we can find it; else `command claude`, which skips aliases and
-        // functions. Run through the user's own shell, so it has the same PATH and settings as in their terminal.
+        // functions. Run through a login zsh, so it has the PATH and settings of their terminal.
         let program = Self.claudeBinary().map(quoted) ?? "command claude"
         lines.append("exec /bin/zsh -lic \(quoted("\(account); exec \(program) --resume \(s.id)"))")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("juggle-resume-\(s.id).command")
@@ -1186,10 +1242,16 @@ final class SessionStore: ObservableObject {
         end tell
         return "missing"
         """
+        return runScript(script, what: "Chrome tab lookup") == "ok"
+    }
+
+    /// Runs an AppleScript and gives what it returned. It runs on the main thread, so an app that does
+    /// not answer is given a few seconds, not AppleScript's two minutes.
+    private func runScript(_ source: String, what: String) -> String? {
         var error: NSDictionary?
-        let result = NSAppleScript(source: script)?.executeAndReturnError(&error)
-        if let error { NSLog("Juggle: Chrome tab lookup failed: \(error)") }
-        return result?.stringValue == "ok"
+        let result = NSAppleScript(source: "with timeout of 3 seconds\n\(source)\nend timeout")?.executeAndReturnError(&error)
+        if let error { NSLog("Juggle: \(what) failed: \(error)") }
+        return result?.stringValue
     }
 
     private func run(_ path: String, _ args: [String]) {
