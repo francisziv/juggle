@@ -117,6 +117,8 @@ struct Session: Identifiable, Equatable, Codable {
     /// Started by the T3 Code app, which runs Claude Code inside its own window.
     var isT3: Bool { entrypoint.lowercased().hasPrefix("t3") || appBundle == Session.t3Bundle }
     static let t3Bundle = "com.t3tools.t3code"
+    /// A chat of the ChatGPT app, or a Codex session.
+    var isOpenAI: Bool { id.hasPrefix(ChatGPTWatcher.idPrefix) }
     /// Apps other than Claude that are listed too.
     static let otherApps: Set<String> = ["ChatGPT", "Codex", "Done"]
 
