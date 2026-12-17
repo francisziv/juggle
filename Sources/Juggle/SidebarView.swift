@@ -548,18 +548,14 @@ struct FadingScroll<Content: View>: View {
 
     /// How far from an edge the fade reaches.
     private static var reach: CGFloat { 24 }
-    private static var top: String { "top" }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                content()
-                    .background(ScrollWatcher(reach: Self.reach) { [fade] in if fade.edges != $0 { fade.edges = $0 } })
-                    .id(Self.top)
-            }
-            // Closed to a strip, the list is at its top: the icons that show are the first ones, which
-            // is where pop-ups and the "needs you" card take them to be.
-            .onChange(of: closed) { if $0 { proxy.scrollTo(Self.top, anchor: .top) } }
+        ScrollView(.vertical, showsIndicators: false) {
+            content()
+                // Closed to a strip, the list is at its top: the icons that show are the first ones,
+                // which is where pop-ups and the "needs you" card take them to be. (The watcher rolls
+                // it back as the list closes.)
+                .background(ScrollWatcher(reach: Self.reach, atTop: closed) { [fade] in if fade.edges != $0 { fade.edges = $0 } })
         }
         .frame(height: height)
         // The fade thins the content itself out towards the edge (so it works on any surface behind it).
@@ -618,23 +614,29 @@ struct ScrollEdges: Equatable {
 /// itself, which is the one place that always knows.
 struct ScrollWatcher: NSViewRepresentable {
     let reach: CGFloat
+    /// The content is to be at its top: when this turns true, it is rolled back there.
+    var atTop = false
     let onChange: (ScrollEdges) -> Void
 
     func makeNSView(context: Context) -> WatcherView {
         let view = WatcherView()
         view.reach = reach
         view.onChange = onChange
+        view.atTop = atTop
         return view
     }
 
     func updateNSView(_ view: WatcherView, context: Context) {
         view.onChange = onChange
+        if atTop, !view.atTop { view.rollToTop() }
+        view.atTop = atTop
         view.measureSoon() // the content may have grown or shrunk
     }
 
     final class WatcherView: NSView {
         var reach: CGFloat = 24
         var onChange: ((ScrollEdges) -> Void)?
+        var atTop = false
         private var last: ScrollEdges?
         private var observers: [NSObjectProtocol] = []
         private var pending = false
@@ -663,6 +665,29 @@ struct ScrollWatcher: NSViewRepresentable {
         }
 
         deinit { stopObserving() }
+
+        /// Scrolls the content back to its top, in the time the list takes to close.
+        func rollToTop() {
+            guard let scroll = enclosingScrollView, scroll.contentView.bounds.origin.y != 0 else { return }
+            let clip = scroll.contentView
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                clip.setBoundsOrigin(.zero)
+                scroll.reflectScrolledClipView(clip)
+                return
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.3
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+                clip.animator().setBoundsOrigin(.zero)
+            }
+            // Whatever became of the movement (none runs while the display sleeps), the closed strip is
+            // at its top once the closing is over.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, self.atTop else { return }
+                if clip.bounds.origin.y != 0 { clip.setBoundsOrigin(.zero) }
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
 
         private func stopObserving() {
             observers.forEach(NotificationCenter.default.removeObserver)

@@ -148,9 +148,6 @@ final class DesktopWatcher {
 
     private func attach(pid: pid_t) {
         let element = AXUIElementCreateApplication(pid)
-        // Everything Juggle asks of the Claude app is asked on the main thread: an app that is slow to
-        // answer must not hold Juggle up for the system's usual several seconds.
-        AXUIElementSetMessagingTimeout(element, 1)
         // Electron apps expose their page to Accessibility only when asked.
         AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 
