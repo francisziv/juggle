@@ -554,8 +554,10 @@ final class SessionStore: ObservableObject {
                   let stamp = item.updatedAt,
                   let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
             // A session opened in the Claude desktop app is listed from there already: one row for it.
-            if sessions.contains(where: { $0.kind != .web && ($0.url.hasSuffix(item.id) || $0.desktopKey.hasSuffix(item.id)) }) {
+            if let here = sessions.first(where: { $0.kind != .web && ($0.url.hasSuffix(item.id) || $0.desktopKey.hasSuffix(item.id)) }) {
                 shownElsewhere.insert("web-\(item.id)")
+                // The copy of the desktop app showing it is signed in to the account claude.ai lists it under.
+                desktopWatcher?.learnAccount(p.account ?? "", from: here.desktopKey.isEmpty ? here.id : here.desktopKey)
                 return nil
             }
             let status: SessionStatus
@@ -787,8 +789,11 @@ final class SessionStore: ObservableObject {
         }
         if atLaunch { wereThinking = [] }
         // Chats seen in a desktop app window learn their account once the accounts are known.
+        // (A copy whose account is known from what it shows says better than its folder, which two copies
+        // signed in to different accounts can share.)
         for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
-            if let label = accounts.byDataDir[list[i].dataDir], !label.isEmpty { list[i].account = label }
+            if let label = desktopWatcher?.account(of: list[i].id) ?? accounts.byDataDir[list[i].dataDir],
+               !label.isEmpty { list[i].account = label }
         }
         let result = sorted(list)
         if result != sessions { sessions = result }
@@ -869,7 +874,7 @@ final class SessionStore: ObservableObject {
     /// Status from a watcher inside this app (the Claude desktop app watcher).
     /// `seen`: that window is in front, so the user is looking at the session.
     func applyExternal(id: String, status: SessionStatus, title: String, url: String, source: String,
-                       dataDir: String = "", seen: Bool = false) {
+                       dataDir: String = "", account: String? = nil, seen: Bool = false) {
         // A Code session in the desktop app is usually listed already, from its hooks or from the app's own
         // records on disk. Then the window only adds what it knows (how to bring it forward), not a second row.
         let prefix = "desktop-code-"
@@ -914,7 +919,7 @@ final class SessionStore: ObservableObject {
             s.sourceOverride = source
             if !dataDir.isEmpty {
                 s.dataDir = dataDir
-                s.account = self.accounts.byDataDir[dataDir] ?? s.account
+                s.account = account ?? self.accounts.byDataDir[dataDir] ?? s.account
             }
         }
     }
@@ -1046,7 +1051,8 @@ final class SessionStore: ObservableObject {
             // account); if that window moved on and there's a single copy, its link reopens it.
             let key = s.desktopKey.isEmpty ? s.id : s.desktopKey
             if desktopWatcher?.focus(sessionID: key) == true { return }
-            openDesktopLink(s.url, dataDir: s.dataDir)
+            // The window moved on: open it again in the copy that showed it (copies can share a data folder).
+            openDesktopLink(s.url, dataDir: s.dataDir, copy: desktopWatcher?.copy(showing: key))
             return
         }
         if s.kind == .web {
@@ -1120,9 +1126,10 @@ final class SessionStore: ObservableObject {
     }
 
     /// Opens a claude:// link in the copy of the desktop app that uses this data folder.
-    private func openDesktopLink(_ link: String, dataDir: String) {
+    private func openDesktopLink(_ link: String, dataDir: String, copy: pid_t? = nil) {
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
-        let target = copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir }
+        let target = copies.first { $0.processIdentifier == copy }
+            ?? copies.first { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) == dataDir }
         if !dataDir.isEmpty, target == nil, !(copies.isEmpty && dataDir == DesktopWatcher.defaultDataDir) {
             // The session's copy of the app isn't running (and a link would go to another copy): start it.
             openDesktopApp(dataDir: dataDir)
