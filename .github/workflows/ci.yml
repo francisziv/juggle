@@ -11,15 +11,25 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# The jobs run on GitHub's Intel Macs: its Apple-silicon ones (macos-latest) were so short of capacity
-# that jobs waited 15 minutes and were dropped unrun. Juggle builds the same on both.
+# Lint, types and unit tests run on GitHub's Intel Macs: its Apple-silicon ones (macos-latest) were at
+# times so short of capacity that jobs waited 15 minutes and were dropped unrun. The end-to-end tests and
+# the app stay on Apple silicon: Juggle draws with Metal, and the Intel Macs have no graphics device
+# (Juggle stops at launch there), and the app people download should be built for Apple silicon.
 jobs:
   lint:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - run: brew install swiftlint shellcheck
+      # Ready-built from each project's own release: Homebrew has them only for Apple silicon, and on Intel
+      # it compiles them from source, which takes longer than the job may run.
+      - name: Install SwiftLint and ShellCheck
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/swiftlint.zip" https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
+          unzip -q "$RUNNER_TEMP/swiftlint.zip" -d "$RUNNER_TEMP/swiftlint"
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.x86_64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
       - run: bash scripts/check.sh lint
 
   types:
@@ -41,7 +51,7 @@ jobs:
 
   e2e:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/check.sh e2e
@@ -50,7 +60,7 @@ jobs:
   app:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [lint, types, unit, e2e]
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/bundle.sh dist/Juggle.app
