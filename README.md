@@ -58,7 +58,7 @@ Everything stays on your Mac. The app only listens on `127.0.0.1`, and keeps its
 
 - Titles are the ones Claude gave the sessions; Juggle doesn't write its own. Until a Claude Code session has one, the first line of your first message is shown.
 - For Claude Code, Juggle reads the start and end of each recent transcript (`~/.claude*/projects`) for the title, folder and account, and the account's email from `.claude.json`. For the desktop app it reads the records of its Code and Cowork sessions.
-- The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 24 hours. These addresses aren't a documented API; if one stops working, only open tabs are listed.
+- The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 24 hours. It also lists your Claude Code sessions on the web (claude.ai/code) of the last 24 hours with their state (working, needs you, done, hit an error), asking claude.ai every half minute the way the Code page fills its sidebar, even with no claude.ai tab open. These addresses aren't a documented API; if one stops working, only open tabs are listed.
 - With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status.
 
 ## Update and remove

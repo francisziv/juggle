@@ -91,9 +91,9 @@ observer.observe(document.documentElement, {
   subtree: true, childList: true, attributes: true, attributeFilter: ["aria-label", "disabled"],
 });
 
-// Coming back to the tab is "seeing" the chat.
-document.addEventListener("visibilitychange", () => report());
-window.addEventListener("focus", () => report());
+// Coming back to the tab is "seeing" the chat (or the Claude Code session it shows).
+document.addEventListener("visibilitychange", () => { report(); if (!document.hidden) send({ type: "poll", account }); });
+window.addEventListener("focus", () => { report(); send({ type: "poll", account }); });
 
 // While Claude is working or waiting, repeat the status: if this tab is closed, the app notices the silence.
 const repeatTimer = setInterval(() => {

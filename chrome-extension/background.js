@@ -1,4 +1,5 @@
-// Forwards what each claude.ai tab reports to the Juggle app on this Mac (local only).
+// Forwards what each claude.ai tab reports to the Juggle app on this Mac (local only), and lists the
+// account's Claude Code sessions on the web (claude.ai/code) with their state, even with no tab open.
 const APP_URL = "http://127.0.0.1:47823/event";
 
 async function post(body) {
@@ -39,6 +40,12 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!sender.tab) return;
+  if (msg?.account) codeAccount = msg.account;
+  if (msg?.type === "poll") {
+    // A claude.ai tab came to the front: its Code session counts as seen now, not in half a minute.
+    pollCode();
+    return;
+  }
   if (msg?.type === "status" && msg.id) {
     rememberTab(sender.tab.id, msg.id);
     // One row per chat (not per tab): it stays listed when the tab moves on to another chat, and leaves
@@ -72,3 +79,68 @@ chrome.runtime.onInstalled.addListener(async () => {
     chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
   }
 });
+
+// ---- Claude Code on the web ----
+// Read from claude.ai the way its Code page fills its own sidebar. This address isn't a documented API:
+// if it stops working, these sessions are simply not listed.
+
+const CODE_RECENT_MS = 24 * 3600 * 1000;
+let codeAccount = "";
+let polling = false;
+
+async function claudeJSON(path, headers = {}) {
+  const response = await fetch(`https://claude.ai${path}`, { credentials: "include", headers: { accept: "application/json", ...headers } });
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return response.json();
+}
+
+// The Code session the tab in front shows, when Chrome is the app in front: the user is looking at it.
+async function seenSession() {
+  try {
+    const win = await chrome.windows.getLastFocused({ populate: true });
+    if (!win || !win.focused) return null;
+    const tab = (win.tabs || []).find((t) => t.active);
+    const m = tab && tab.url && tab.url.match(/^https:\/\/claude\.ai\/code\/(session_[0-9A-Za-z]+)/);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function pollCode() {
+  if (polling) return;
+  polling = true;
+  try {
+    const answer = await claudeJSON("/v1/code/sessions?statuses=active&statuses=paused&statuses=failed&limit=50",
+      { "anthropic-version": "2023-06-01" });
+    if (!codeAccount) {
+      try {
+        const me = await claudeJSON("/api/account");
+        codeAccount = me.email_address || (me.account && me.account.email_address) || "";
+      } catch (e) { /* the account stays unnamed until a claude.ai tab names it */ }
+    }
+    const since = Date.now() - CODE_RECENT_MS;
+    const sessions = (answer.data || [])
+      .map((s) => ({ s, at: s.last_event_at || s.updated_at || s.created_at }))
+      .filter(({ s, at }) => s && typeof s.id === "string" && s.id.startsWith("cse_") && at && Date.parse(at) > since)
+      .map(({ s, at }) => ({
+        // Its page is claude.ai/code/session_…, the same id with another prefix.
+        id: s.id.replace(/^cse_/, "session_"),
+        title: s.title || "",
+        status: s.status === "failed" ? "failed" : s.status_bucket || "completed",
+        updated_at: at,
+      }));
+    await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(), sessions });
+  } catch (e) {
+    // Signed out of claude.ai, or the address changed: nothing to list.
+  } finally {
+    polling = false;
+  }
+}
+
+chrome.alarms.create("code", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === "code") pollCode(); });
+chrome.runtime.onStartup.addListener(pollCode);
+chrome.windows.onFocusChanged.addListener(() => pollCode());
+chrome.tabs.onActivated.addListener(() => pollCode());
+pollCode();

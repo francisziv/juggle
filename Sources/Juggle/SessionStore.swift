@@ -197,13 +197,17 @@ struct HookPayload: Decodable {
     var sessions: [ExternalItem]?
     /// The chat's tab is in front and focused: the user is looking at it.
     var visible: Bool?
+    /// "ExternalCode": the Claude Code session on the web that the tab in front shows, if any.
+    var seen: String?
 }
 
-/// One recent claude.ai chat, as listed by the Chrome extension.
+/// One recent claude.ai chat or Claude Code session on the web, as listed by the Chrome extension.
 struct ExternalItem: Decodable {
     let id: String
     let title: String?
     let updatedAt: String?
+    /// Claude Code on the web only: "working", "blocked" (it waits for you), "completed" or "failed".
+    var status: String?
 }
 
 struct SessionGroup: Identifiable {
@@ -394,6 +398,10 @@ final class SessionStore: ObservableObject {
             mergeExternalList(p)
             return
         }
+        if event == "ExternalCode" {
+            mergeWebCode(p)
+            return
+        }
         guard let id = p.sessionId, !id.isEmpty else { return }
         // Version 0.2 of the browser extension named rows after the tab, not the chat, with the tab's
         // title. Until the extension is reloaded it keeps sending them: they are not listed.
@@ -519,6 +527,67 @@ final class SessionStore: ObservableObject {
             )
         }
         merge(found)
+    }
+
+    /// The Chrome extension's list of the account's Claude Code sessions on the web (claude.ai/code),
+    /// each with its state. It comes every half minute, so a session's state is kept up to date from it.
+    private func mergeWebCode(_ p: HookPayload) {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        var states: [String: (SessionStatus, Bool, Date)] = [:]
+        var shownElsewhere: Set<String> = []
+        let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
+            guard item.id.hasPrefix("session_"), item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
+                  let stamp = item.updatedAt,
+                  let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
+            // A session opened in the Claude desktop app is listed from there already: one row for it.
+            if sessions.contains(where: { $0.kind != .web && ($0.url.hasSuffix(item.id) || $0.desktopKey.hasSuffix(item.id)) }) {
+                shownElsewhere.insert("web-\(item.id)")
+                return nil
+            }
+            let status: SessionStatus
+            switch item.status {
+            case "working": status = .thinking
+            case "blocked": status = .waiting
+            default: status = .done
+            }
+            states["web-\(item.id)"] = (status, item.status == "failed", date)
+            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return ScannedSession(
+                id: "web-\(item.id)",
+                title: title.isEmpty ? "New session" : title,
+                titleSource: title.isEmpty ? .placeholder : .claude,
+                lastActivity: date,
+                account: p.account ?? "",
+                sourceOverride: "Chrome",
+                url: "https://claude.ai/code/\(item.id)"
+            )
+        }
+        if !shownElsewhere.isEmpty { sessions.removeAll { shownElsewhere.contains($0.id) } }
+        merge(found)
+
+        var list = sessions
+        var notices: [Session] = []
+        for i in list.indices {
+            var s = list[i]
+            guard let (status, failed, date) = states[s.id] else { continue }
+            let before = s.status
+            if s.status != status || s.failed != failed {
+                s.status = status
+                s.failed = failed
+                s.since = max(s.since, date)
+                s.lastUpdate = max(s.lastUpdate, date)
+            }
+            // Only news is announced: what Juggle hears first is how things stand, not something that happened.
+            if Self.markStopped(&s, before: before), heardFrom.contains(s.id) { notices.append(s) }
+            heardFrom.insert(s.id)
+            if p.seen.map({ "web-\($0)" }) == s.id { s.unseen = false }
+            list[i] = s
+        }
+        let result = sorted(list)
+        if result != sessions { sessions = result }
+        for s in notices { onNotice?(s, s.statusLabel) }
     }
 
     /// Chat titles come from Claude; "New chat" is only a stand-in until the chat has one.
