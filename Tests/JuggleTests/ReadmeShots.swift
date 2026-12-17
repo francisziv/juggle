@@ -155,22 +155,23 @@ final class ReadmeShots: XCTestCase {
 
     /// Every status symbol, with what it means.
     @MainActor func testStatuses() throws {
-        let items: [(String, SessionStatus, Bool, Bool, Bool)] = [
-            ("Needs you", .waiting, false, false, false),
-            ("Working", .thinking, false, false, false),
-            ("ChatGPT or Codex working", .thinking, false, false, true),
-            ("Done, not seen yet", .done, true, false, false),
-            ("Done", .done, false, false, false),
-            ("Hit an error", .done, false, true, false),
+        struct Item { let name: String, status: SessionStatus, unseen: Bool, failed: Bool, openAI: Bool }
+        let items = [
+            Item(name: "Needs you", status: .waiting, unseen: false, failed: false, openAI: false),
+            Item(name: "Working", status: .thinking, unseen: false, failed: false, openAI: false),
+            Item(name: "ChatGPT or Codex working", status: .thinking, unseen: false, failed: false, openAI: true),
+            Item(name: "Done, not seen yet", status: .done, unseen: true, failed: false, openAI: false),
+            Item(name: "Done", status: .done, unseen: false, failed: false, openAI: false),
+            Item(name: "Hit an error", status: .done, unseen: false, failed: true, openAI: false),
         ]
         let view = HStack(alignment: .top, spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 let item = items[i]
                 VStack(spacing: 10) {
-                    StatusDot(status: item.1, size: 44, unseen: item.2, failed: item.3, openAI: item.4)
+                    StatusDot(status: item.status, size: 44, unseen: item.unseen, failed: item.failed, openAI: item.openAI)
                         .frame(width: 44, height: 44)
-                        .modifier(UnseenMark(shown: item.2)) // (as a row puts it on its icon)
-                    Text(item.0)
+                        .modifier(UnseenMark(shown: item.unseen)) // (as a row puts it on its icon)
+                    Text(item.name)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(Theme.chipText)
                         .multilineTextAlignment(.center)
