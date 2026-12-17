@@ -38,6 +38,36 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   post({ session_id: `web-${chat}`, hook_event_name: "ExternalClosed", source: "Chrome" });
 });
 
+// What is open, read from the tabs themselves: every chat and every Code session a claude.ai tab shows.
+// Juggle lists only what is open, so it hears this the moment a tab opens, closes or moves on, and
+// every half minute (Juggle may have just started).
+let openWork = null;
+function postOpenSoon() {
+  clearTimeout(openWork);
+  openWork = setTimeout(postOpen, 250);
+}
+
+async function postOpen() {
+  const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
+  const chats = new Set();
+  const code = new Set();
+  for (const tab of tabs) {
+    let path = "";
+    try { path = new URL(tab.url || "").pathname; } catch (e) { continue; }
+    const chat = path.match(/^\/chat\/([0-9a-z-]{8,})/i);
+    if (chat) chats.add(chat[1]);
+    const session = path.match(/^\/code\/(session_[A-Za-z0-9]+)/);
+    if (session) code.add(session[1]);
+  }
+  post({ hook_event_name: "ExternalOpen", source: "Chrome", chats: [...chats], code: [...code],
+         extension_version: chrome.runtime.getManifest().version });
+}
+
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url || (change.status === "complete" && (tab.url || "").startsWith("https://claude.ai/"))) postOpenSoon();
+});
+chrome.tabs.onRemoved.addListener(postOpenSoon);
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!sender.tab) return;
   if (msg?.account) codeAccount = msg.account;
@@ -196,9 +226,11 @@ chrome.alarms.create("code", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== "code") return;
   reloadIfUpdated();
+  postOpen();
   pollSoon();
 });
-chrome.runtime.onStartup.addListener(pollSoon);
+chrome.runtime.onStartup.addListener(() => { postOpen(); pollSoon(); });
 chrome.windows.onFocusChanged.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
 chrome.tabs.onActivated.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
 pollSoon();
+postOpen();

@@ -196,6 +196,9 @@ struct HookPayload: Decodable {
     var url: String?
     var account: String?
     var sessions: [ExternalItem]?
+    /// What the Chrome extension says is open in claude.ai tabs (event "ExternalOpen").
+    var chats: [String]?
+    var code: [String]?
     /// The chat's tab is in front and focused: the user is looking at it.
     var visible: Bool?
     /// "ExternalCode": the Claude Code session on the web that the tab in front shows, if any.
@@ -297,11 +300,23 @@ final class SessionStore: ObservableObject {
     private var dismissed: [String: Date] = [:]
     /// Sessions that were working when Juggle last quit. The first look at the disk says if they still are.
     private var wereThinking = Set<String>()
+    /// Juggle lists only what is open. What Chrome's claude.ai tabs show ("web-<id>"), as the extension last
+    /// said, and when; and what the desktop app's windows show (their keys, "desktop-<id>").
+    private var webOpen = Set<String>()
+    private var webOpenHeard: Date?
+    private var desktopShown = Set<String>()
+    private let launched = Date()
+    /// Sessions pinned when Juggle last quit and not open again yet: one that opens comes back pinned.
+    private var savedPins = Set<String>()
+    /// The extension's last list of Code sessions on the web (taken again when a tab opens one of them).
+    private var lastWebCode: HookPayload?
     private var scannedOnce = false
     private var housekeeping: Timer?
     private var exitWatch: Timer?
     /// Claude Code sessions whose process was running at the last look (see `watchExits`).
     private var running = Set<String>()
+    /// The system tells the moment each running Claude Code process exits (by pid).
+    private var exitSources: [pid_t: DispatchSourceProcess] = [:]
     private var saveWork: DispatchWorkItem?
     private let history = HistoryScanner()
     private var accounts = AccountBook()
@@ -407,7 +422,12 @@ final class SessionStore: ObservableObject {
             return
         }
         if event == "ExternalCode" {
+            lastWebCode = p
             mergeWebCode(p)
+            return
+        }
+        if event == "ExternalOpen" {
+            applyWebOpen(p)
             return
         }
         guard let id = p.sessionId, !id.isEmpty else { return }
@@ -425,6 +445,7 @@ final class SessionStore: ObservableObject {
                 if !known { s.status = .done }
             }
             history.rescanSoon()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.watchExits() }
         case "UserPromptSubmit":
             upsert(id, payload: p, headers: headers, now: now) { s in
                 // Until Claude names the session, show the first line of the first message.
@@ -482,14 +503,9 @@ final class SessionStore: ObservableObject {
                 s.failed = true
             }
         case "SessionEnd":
-            // Closed (its tab or terminal was closed, or it exited): it leaves the list, as a removed row
-            // does, and comes back only if it is resumed.
-            // A pinned one stays, finished: pinning says "I want this one around".
-            if sessions.first(where: { $0.id == id })?.pinned == true {
-                update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
-            } else {
-                close(id, at: now)
-            }
+            // Closed (its tab or terminal was closed, or it exited): it leaves the list, pinned or not, and
+            // comes back only if it is resumed.
+            ended(id, at: now)
         case "ExternalClosed":
             // The last Chrome tab showing a claude.ai chat was closed: the same as above, for a chat.
             ended(id, at: now)
@@ -543,6 +559,8 @@ final class SessionStore: ObservableObject {
         if let v = p.extensionVersion, v != extensionVersion {
             extensionVersion = v
             NSLog("Juggle: Chrome extension %@", v)
+            // (Readable with `defaults read io.github.francisziv.juggle chromeExtensionVersion`.)
+            UserDefaults.standard.set(v, forKey: "chromeExtensionVersion")
         }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -560,6 +578,8 @@ final class SessionStore: ObservableObject {
                 desktopWatcher?.learnAccount(p.account ?? "", from: here.desktopKey.isEmpty ? here.id : here.desktopKey)
                 return nil
             }
+            // Listed by claude.ai, but open nowhere: not listed.
+            guard webOpen.contains("web-\(item.id)") else { return nil }
             let status: SessionStatus
             switch item.status {
             case "working": status = .thinking
@@ -629,6 +649,7 @@ final class SessionStore: ObservableObject {
         } else {
             s = Session(id: id, title: "", cwd: p.cwd ?? "", appBundle: "", termProgram: "",
                         status: .thinking, since: now, lastUpdate: now)
+            s.pinned = savedPins.remove(id) != nil
         }
         if hooked { fill(&s, from: p, headers: headers) }
 
@@ -739,8 +760,8 @@ final class SessionStore: ObservableObject {
     func merge(_ found: [ScannedSession], atLaunch: Bool = false) {
         let now = Date()
         var list = sessions
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
         for f in found {
-            guard now.timeIntervalSince(f.lastActivity) < Self.window else { continue }
             if let at = dismissed[f.id] {
                 if f.lastActivity <= at { continue }
                 dismissed[f.id] = nil // active again since it was removed
@@ -769,8 +790,21 @@ final class SessionStore: ObservableObject {
                 }
                 list[i] = s
             } else {
+                // Only what is open is listed: a running process, a window or a tab showing it.
+                guard live.contains(f.id) || webOpen.contains(f.id) || desktopShown.contains(f.id)
+                        || (!f.desktopKey.isEmpty && desktopShown.contains(f.desktopKey)) else { continue }
                 var s = Session(id: f.id, title: f.title, cwd: f.cwd, appBundle: "", termProgram: "",
                                 status: .done, since: f.lastActivity, lastUpdate: f.lastActivity)
+                s.pinned = savedPins.remove(f.id) != nil
+                // A window of the app showing it was listed first, under the window's key: this row is it.
+                if !f.desktopKey.isEmpty, let w = list.firstIndex(where: { $0.id == f.desktopKey }) {
+                    let window = list.remove(at: w)
+                    s.pinned = s.pinned || window.pinned
+                    s.status = window.status
+                    s.since = window.since
+                    s.lastUpdate = window.lastUpdate
+                    s.unseen = window.unseen
+                }
                 s.titleSource = f.titleSource
                 s.entrypoint = f.entrypoint
                 s.url = f.url
@@ -808,6 +842,7 @@ final class SessionStore: ObservableObject {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         var list = sessions
         list[i].pinned.toggle()
+        savedPins.remove(id)
         sessions = sorted(list)
     }
 
@@ -839,22 +874,96 @@ final class SessionStore: ObservableObject {
     /// its SessionEnd hook never came (closing its tab in an editor such as Cursor or VS Code stops the
     /// process without it). It is closed like an ended one. Only sessions seen running while Juggle is open.
     private func watchExits() {
-        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let found = liveSessions(in: HistoryScanner.configDirs())
+        let live = Set(found.map(\.id))
         let now = Date()
         for id in running.subtracting(live) { ended(id, at: now) }
         running = live
+        // Each running process gets an exit watch, so its row goes the moment it ends, not at the next look.
+        for (id, pid) in found where exitSources[pid] == nil {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.exitSources[pid]?.cancel()
+                self.exitSources[pid] = nil
+                self.running.remove(id)
+                self.ended(id, at: Date())
+            }
+            exitSources[pid] = source
+            source.resume()
+        }
+        for (pid, source) in exitSources where !found.contains(where: { $0.pid == pid }) && kill(pid, 0) != 0 {
+            source.cancel()
+            exitSources[pid] = nil
+        }
     }
 
-    /// A session whose tab or process is gone: it leaves the list (see `close`). A pinned one stays,
-    /// finished, and quietly: it was closed, it didn't finish a task.
+    /// A session whose tab or process is gone: it leaves the list (see `close`), pinned or not. One that a
+    /// window of the desktop app still shows is open there: it stays, finished, until the window moves on.
     private func ended(_ id: String, at now: Date) {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
-        guard sessions[i].pinned else { return close(id, at: now) }
-        guard sessions[i].status != .done else { return }
+        let s = sessions[i]
+        guard desktopShown.contains(s.id) || (!s.desktopKey.isEmpty && desktopShown.contains(s.desktopKey)) else {
+            return close(id, at: now)
+        }
+        guard s.status != .done else { return }
         var list = sessions
         list[i].status = .done
         list[i].since = now
         sessions = sorted(list)
+        scheduleSave()
+    }
+
+    /// The Chrome extension's list of what claude.ai tabs show. A chat or Code session no tab shows any more
+    /// was closed; one a tab shows is open, and listed.
+    private func applyWebOpen(_ p: HookPayload) {
+        if let v = p.extensionVersion, v != extensionVersion {
+            extensionVersion = v
+            UserDefaults.standard.set(v, forKey: "chromeExtensionVersion")
+        }
+        let chats = (p.chats ?? []).filter { $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } }
+        let code = (p.code ?? []).filter { $0.hasPrefix("session_") && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" } }
+        let open = Set(chats.map { "web-\($0)" } + code.map { "web-\($0)" })
+        let codeChanged = Set(code.map { "web-\($0)" }) != webOpen.filter { $0.hasPrefix("web-session_") }
+        webOpen = open
+        webOpenHeard = Date()
+        let now = Date()
+        var list = sessions
+        list.removeAll { $0.kind == .web && !open.contains($0.id) }
+        // A chat whose tab is open but quiet (Juggle just started, say): listed now, named by its page later.
+        for chat in chats where !list.contains(where: { $0.id == "web-\(chat)" }) && dismissed["web-\(chat)"] == nil {
+            var s = Session(id: "web-\(chat)", title: "Claude chat", cwd: "", appBundle: "", termProgram: "",
+                            status: .done, since: now, lastUpdate: now)
+            s.sourceOverride = "Chrome"
+            s.url = "https://claude.ai/chat/\(chat)"
+            s.pinned = savedPins.remove(s.id) != nil
+            list.append(s)
+        }
+        let result = sorted(list)
+        if result != sessions {
+            sessions = result
+            scheduleSave()
+        }
+        if codeChanged, let last = lastWebCode { mergeWebCode(last) }
+    }
+
+    /// What the desktop app's windows show now (their keys). A session no window shows any more was closed
+    /// there, unless its Claude Code process still runs (it is still working: it goes when that ends).
+    func desktopShows(_ keys: Set<String>) {
+        guard keys != desktopShown else { return }
+        let left = desktopShown.subtracting(keys)
+        let new = !keys.subtracting(desktopShown).isEmpty
+        desktopShown = keys
+        if new { history.rescanSoon() } // the app's own record of a session that just showed up
+        guard !left.isEmpty else { return }
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let gone = sessions.filter { s in
+            let shownBefore = left.contains(s.id) || (!s.desktopKey.isEmpty && left.contains(s.desktopKey))
+            let shownNow = keys.contains(s.id) || (!s.desktopKey.isEmpty && keys.contains(s.desktopKey))
+            return shownBefore && !shownNow && !live.contains(s.id)
+        }.map(\.id)
+        guard !gone.isEmpty else { return }
+        sessions.removeAll { gone.contains($0.id) }
         scheduleSave()
     }
 
@@ -940,11 +1049,16 @@ final class SessionStore: ObservableObject {
     /// Every 30 seconds: drop what's older than 24 hours, and settle web chats that stopped reporting.
     private func tidy() {
         let now = Date()
-        var list = sessions.filter { $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window }
-        // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
-        // the chat isn't running any more as far as we can tell.
-        // (A Claude Code session on the web is listed with its state every half minute: it is current
-        // for as long as that list keeps coming.)
+        // Open sessions stay, however old. Chrome says what its tabs show every half minute: when that stops
+        // (Chrome quit, the extension gone), its tabs are closed as far as Juggle can tell.
+        var list = sessions
+        if now.timeIntervalSince(webOpenHeard ?? launched) > 90 {
+            list.removeAll { $0.kind == .web }
+            webOpen = []
+        }
+        // A claude.ai tab repeats its status while Claude works. If it goes quiet, the chat isn't working
+        // any more as far as we can tell. (A Code session on the web is listed with its state every half
+        // minute: it is current for as long as that list keeps coming.)
         for i in list.indices where list[i].kind == .web && list[i].status != .done
             && now.timeIntervalSince(list[i].lastUpdate) > 150
             && now.timeIntervalSince(webCodeHeard[list[i].id] ?? .distantPast) > 150 {
@@ -969,10 +1083,13 @@ final class SessionStore: ObservableObject {
     private struct Saved: Codable {
         var sessions: [Session]
         var dismissed: [String: Date]
+        /// Pinned sessions, open or not (a pin waits for its session to open again). Optional for older lists.
+        var pins: [String]?
 
-        init(sessions: [Session], dismissed: [String: Date]) {
+        init(sessions: [Session], dismissed: [String: Date], pins: [String]) {
             self.sessions = sessions
             self.dismissed = dismissed
+            self.pins = pins
         }
 
         /// One session this build cannot read (written by a newer one, say) costs that session, not
@@ -981,6 +1098,7 @@ final class SessionStore: ObservableObject {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             sessions = try container.decode([Lenient].self, forKey: .sessions).compactMap(\.session)
             dismissed = (try? container.decode([String: Date].self, forKey: .dismissed)) ?? [:]
+            pins = try? container.decode([String].self, forKey: .pins)
         }
 
         private struct Lenient: Decodable {
@@ -1004,9 +1122,13 @@ final class SessionStore: ObservableObject {
         }
         let now = Date()
         dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
-        var list = saved.sessions.filter {
-            ($0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window) && !$0.id.hasPrefix("chrome-")
-        }
+        // Only what is open now is listed. A Claude Code process that still runs is known at once; a window of
+        // the desktop app or a Chrome tab says so in a moment, and its session comes back then.
+        savedPins = Set(saved.pins ?? []).union(saved.sessions.filter(\.pinned).map(\.id))
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        running = live
+        var list = saved.sessions.filter { live.contains($0.id) && !$0.id.hasPrefix("chrome-") }
+        for s in list where s.pinned { savedPins.remove(s.id) }
         // Folders are known by their real path (a list saved before that may name a link).
         for i in list.indices {
             if !list[i].dataDir.isEmpty { list[i].dataDir = Profiles.real(list[i].dataDir) }
@@ -1033,7 +1155,8 @@ final class SessionStore: ObservableObject {
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        let saved = Saved(sessions: sessions, dismissed: dismissed)
+        let pins = savedPins.union(sessions.filter(\.pinned).map(\.id))
+        let saved = Saved(sessions: sessions, dismissed: dismissed, pins: pins.sorted())
         guard let data = try? JSONEncoder().encode(saved) else { return }
         let url = Self.stateURL
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),

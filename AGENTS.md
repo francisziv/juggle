@@ -23,9 +23,9 @@ If `~/juggle` already exists, run `git pull` in it instead.
 cd ~/juggle && bash install.sh
 ```
 
-This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` and to the `settings.json` of each other Claude Code config folder (`~/.claude-<name>`, one per account; existing settings are kept, a `.bak` backup is made of each file changed) and starts the widget. If the build fails, read the compiler error, fix it and run again.
+This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` and to the `settings.json` of each other Claude Code config folder (`~/.claude-<name>`, and any folder Juggle has seen a `claude` run with through `CLAUDE_CONFIG_DIR`; existing settings are kept, a `.bak` backup is made of each file changed) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
-Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button or to groups by account from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
+Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button or to groups by account from the menu bar icon), and that hovering it lists their Claude sessions that are open right now. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want
 
@@ -92,7 +92,7 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 - "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu, and in the menu of Juggle's icon in the menu bar, which is how to bring back a hidden widget). To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
 - "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
-- "A session I removed came back." A removed row returns only when that session is active again (a new message, Claude working, a question); restarting Juggle does not bring it back. Rows leave by themselves when their session is closed (unless pinned), or 24 hours after their last activity.
+- "A session I removed came back." A removed row returns only when that session is active again (a new message, Claude working, a question); restarting Juggle does not bring it back. Rows leave by themselves the moment their session is closed (pinned ones too; the pin comes back with the session).
 - "How do I clear the whole list?" Right-click the widget (or open the menu bar icon's menu) › **Remove All Sessions…**, and confirm. **Clear Finished Sessions** removes only the finished ones they have already looked at.
 - "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.
 - "The shortcut does nothing." Another app may use the same keys. The shortcut is set in `Sources/Juggle/main.swift` (`kVK_ANSI_J`, `controlKey | optionKey`); change it there and run `bash install.sh`.

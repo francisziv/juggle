@@ -31,6 +31,8 @@ final class DesktopWatcher {
     /// The account each copy of the app is signed in to, as learned from the sessions it shows. Two copies
     /// can share one data folder and still be signed in to different accounts: the folder can't tell them apart.
     private var accountOfCopy: [pid_t: String] = [:]
+    /// What each copy's windows showed at its last full reading (window keys, "desktop-<id>").
+    private var shownBy: [pid_t: Set<String>] = [:]
     /// The Claude app's windows are read here, off the main thread: a window is thousands of round
     /// trips to that app, and the list has to keep moving meanwhile.
     private let reader = DispatchQueue(label: "Juggle.DesktopWatcher", qos: .utility)
@@ -153,9 +155,13 @@ final class DesktopWatcher {
         // Electron apps expose their page to Accessibility only when asked.
         AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 
-        let callback: AXObserverCallback = { _, _, _, refcon in
+        let callback: AXObserverCallback = { _, _, notification, refcon in
             guard let refcon else { return }
-            Unmanaged<DesktopWatcher>.fromOpaque(refcon).takeUnretainedValue().scheduleScan()
+            // A window opened, closed, or moved to another session: read it again right away. Text changing
+            // as Claude writes comes many times a second: a reading a moment later covers it.
+            let name = notification as String
+            let busy = name == (kAXValueChangedNotification as String) || name == "AXLiveRegionChanged"
+            Unmanaged<DesktopWatcher>.fromOpaque(refcon).takeUnretainedValue().scheduleScan(after: busy ? 1.5 : 0.3)
         }
         var obs: AXObserver?
         guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return }
@@ -180,6 +186,14 @@ final class DesktopWatcher {
         exposed.remove(pid)
         exposeTries[pid] = nil
         accountOfCopy[pid] = nil
+        // That copy quit: its windows show nothing any more.
+        shownBy[pid] = nil
+        reportShown()
+    }
+
+    /// Tells the list what all windows show together (see `SessionStore.desktopShows`).
+    private func reportShown() {
+        store?.desktopShows(shownBy.values.reduce(into: Set<String>()) { $0.formUnion($1) })
     }
 
     private func detachAll() {
@@ -240,14 +254,21 @@ final class DesktopWatcher {
     // MARK: - Reading the open chat
 
     /// Many change events arrive while text streams in; read the window at most every 1.5 seconds.
-    private func scheduleScan() {
-        guard scanWork == nil else { return }
+    private var scanDue: Date?
+
+    private func scheduleScan(after delay: TimeInterval = 1.5) {
+        let due = Date().addingTimeInterval(delay)
+        // One reading pending at a time, the sooner one winning.
+        if scanWork != nil, let scanDue, scanDue <= due { return }
+        scanWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.scanWork = nil
+            self?.scanDue = nil
             self?.scan()
         }
         scanWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        scanDue = due
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Every window of the Claude app (it can have several), not just the one in front.
@@ -280,22 +301,32 @@ final class DesktopWatcher {
         reader.async { [weak self] in
             guard let self else { return }
             var readings: [Reading] = []
+            // How many windows each copy has, when its list of windows could be read.
+            var windowCounts: [pid_t: Int] = [:]
             for app in apps {
                 if ask.contains(app.pid) {
                     AXUIElementSetAttributeValue(app.element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
                 }
                 let focused = self.element(app.element, kAXFocusedWindowAttribute)
+                if let all = self.value(app.element, kAXWindowsAttribute) as? [AXUIElement] { windowCounts[app.pid] = all.count }
                 for window in self.windows(of: app.element) {
                     if let r = self.read(window, pid: app.pid, focused: focused.map { CFEqual($0, window) } ?? false) { readings.append(r) }
                 }
             }
-            DispatchQueue.main.async { self.finishScan(readings) }
+            DispatchQueue.main.async { self.finishScan(readings, windowCounts: windowCounts) }
         }
     }
 
-    private func finishScan(_ readings: [Reading]) {
+    private func finishScan(_ readings: [Reading], windowCounts: [pid_t: Int]) {
         reading = false
         guard enabled else { return }
+        // What each copy's windows show, from a copy read in full only: a window still loading shows
+        // nothing yet, and must not count as closed.
+        for (pid, count) in windowCounts where attached[pid] != nil {
+            let mine = readings.filter { $0.pid == pid }
+            guard mine.count == count else { continue }
+            shownBy[pid] = Set(mine.compactMap { r in sessionKey(from: r.url).map { "desktop-\($0.id)" } })
+        }
         var anyThinking = false
         // (A copy of the app that went away while it was being read has nothing to say any more.)
         for r in readings where attached[r.pid] != nil {
@@ -330,6 +361,7 @@ final class DesktopWatcher {
             readAgain = false
             scheduleScan()
         }
+        reportShown()
     }
 
     /// Walks one window. Runs on `reader`: it touches nothing of the watcher's own state.

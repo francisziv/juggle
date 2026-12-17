@@ -105,6 +105,7 @@ final class HistoryScanner {
         var hidden = Set<String>() // archived in the desktop app
         var livePaths = Set<String>()
         var busy = Set<String>()
+        var running = Set<String>()
 
         // Claude Code: one transcript per session.
         for dir in Self.configDirs() {
@@ -115,16 +116,18 @@ final class HistoryScanner {
             // Claude Code keeps a small file per running session, with whether it is working right now.
             for file in Self.children(of: URL(fileURLWithPath: dir).appendingPathComponent("sessions"))
             where file.pathExtension == "json" {
-                guard let record = Self.json(file), record["status"] as? String == "busy",
-                      let id = record["sessionId"] as? String,
+                guard let record = Self.json(file), let id = record["sessionId"] as? String,
                       let pid = (record["pid"] as? NSNumber)?.int32Value, kill(pid, 0) == 0 else { continue }
-                busy.insert(id)
+                running.insert(id)
+                if record["status"] as? String == "busy" { busy.insert(id) }
             }
             let projects = URL(fileURLWithPath: dir).appendingPathComponent("projects")
             for project in Self.children(of: projects) where project.hasDirectoryPath {
                 for file in Self.children(of: project) where file.pathExtension == "jsonl" {
                     let id = file.deletingPathExtension().lastPathComponent
-                    guard !id.hasPrefix("agent-"), let modified = Self.modified(file), modified > cutoff else { continue }
+                    // (A session still open is read however long ago it last did something.)
+                    guard !id.hasPrefix("agent-"), let modified = Self.modified(file),
+                          modified > cutoff || running.contains(id) else { continue }
                     livePaths.insert(file.path)
                     let info: TranscriptInfo
                     if let cached = transcripts[file.path], cached.modified == modified {
