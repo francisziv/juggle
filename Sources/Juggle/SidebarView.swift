@@ -7,7 +7,6 @@ enum Theme {
     /// that it lifts off whatever is behind it: the panel's own colour, or glass over any window.
     static let raised = Color(hex: 0xB9A8FF).opacity(0.10)
     static let card = Color(hex: 0xB9A8FF).opacity(0.09)
-    static let chip = Color(hex: 0x2C2540)
     static let ring = Color(hex: 0x3A3350)
     static let violet = Color(hex: 0x7C5CFF)
     /// The violet under white text (a shade deeper, for the text's sake).
@@ -23,8 +22,6 @@ enum Theme {
     static let claudeText = Color(hex: 0xE8916F)
     /// A finished session's title once you have seen it: a step back from white.
     static let settled = Color(hex: 0xE6E1F2)
-    /// The search box's prompt.
-    static let prompt = Color(hex: 0x8A849E)
     /// What Liquid Glass is tinted with: the panel's colour with its violet brought out, and strong
     /// enough that the grey second lines stay readable (above 4.5:1) with a white page behind the glass.
     static let glassTint = Color(hex: 0x1B1530).opacity(0.85)

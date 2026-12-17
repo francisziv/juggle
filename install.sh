@@ -52,6 +52,8 @@ for _ in $(seq 1 25); do
   pgrep -x Juggle >/dev/null 2>&1 || break
   sleep 0.2
 done
+# (Juggle quits the ordinary way when asked, to save its list first. One that does not answer is stopped.)
+pkill -9 -x Juggle >/dev/null 2>&1 || true
 # Each build is a new app to macOS, so an old Accessibility switch no longer applies to it.
 # Clear it, so the app can ask cleanly (only matters if "Watch Claude desktop chats" is on).
 tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
