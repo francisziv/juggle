@@ -26,8 +26,9 @@ extension Color {
     }
 }
 
-/// The list's own window. Its views exist only around the time it is open; the window is larger than
-/// the list by the room the list's shadow needs.
+/// The list's own window, larger than the list by the room the list's shadow needs. With the round
+/// button, the list's views exist only around the time it is open. In side strip mode they always do:
+/// the strip is the list with all but its icons covered.
 struct ListWindowView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
@@ -41,70 +42,7 @@ struct ListWindowView: View {
     }
 }
 
-/// What stays on screen: the side strip or the round button.
-struct WidgetView: View {
-    @ObservedObject var store: SessionStore
-    @ObservedObject var controller: PanelController
-
-    var body: some View {
-        ZStack {
-            switch controller.style {
-            case .strip: SideStrip(store: store, controller: controller)
-            case .button: WidgetButton(store: store, controller: controller)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// The side strip: the list at its smallest. Juggle's mark and one icon per session, always in view at
-/// the screen's edge; under the mouse it grows into the whole list.
-struct SideStrip: View {
-    @ObservedObject var store: SessionStore
-    @ObservedObject var controller: PanelController
-
-    var body: some View {
-        let strip = store.stripSessions()
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        VStack(spacing: Metrics.stripSpacing) {
-            JuggleMark(working: store.thinkingCount)
-                .frame(width: Metrics.stripMark, height: Metrics.stripMark)
-            ForEach(strip.shown) { session in
-                StatusDot(status: session.status, size: Metrics.stripIcon)
-                    .id(session.status) // restart the animation when the status changes
-                    .overlay(alignment: .topTrailing) {
-                        if session.unseen {
-                            Circle().fill(Theme.claude)
-                                .frame(width: 8, height: 8)
-                                .padding(1.5)
-                                .background(Circle().fill(Theme.panel))
-                                .offset(x: 2, y: -2)
-                        }
-                    }
-            }
-            if strip.hidden > 0 {
-                Text("+\(strip.hidden)")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundColor(Theme.secondary)
-                    .frame(height: Metrics.stripMore)
-            }
-        }
-        .padding(.vertical, Metrics.stripPad)
-        .frame(width: Metrics.strip)
-        .background(shape.fill(Theme.panel))
-        .overlay(shape.strokeBorder(store.waitingCount > 0 ? Theme.violet : Theme.ring, lineWidth: 1))
-        .contentShape(shape)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { _ in controller.dragChanged() }
-                .onEnded { _ in controller.dragEnded() }
-        )
-        .contextMenu { WidgetMenu(store: store, controller: controller) }
-        .padding(Metrics.badgeRoom)
-    }
-}
-
-/// The closed widget: drag it anywhere, hover it to open the list.
+/// The round button: drag it anywhere, hover it to open the list.
 /// It juggles one ball per working session and counts the sessions that changed unseen.
 struct WidgetButton: View {
     @ObservedObject var store: SessionStore
@@ -200,9 +138,18 @@ struct SessionList: View {
 
     var body: some View {
         let groups = store.groups
+        // Side strip, closed: the same list, of which only the column of icons is uncovered. On the
+        // screen's right edge the list is laid out the other way round, so that column is at the edge.
+        let compact = controller.compact
+        let mirrored = controller.style == .strip && controller.alignRight
+        let shape = ListShape(
+            lead: compact ? (mirrored ? Metrics.listWidth - Metrics.stripLead - Metrics.strip : Metrics.stripLead) : 0,
+            width: compact ? Metrics.strip : Metrics.listWidth,
+            radius: compact ? 16 : 22
+        )
         VStack(alignment: .leading, spacing: 0) {
             header
-            SearchBox(query: $store.query)
+            SearchBox(query: $store.query, bare: compact)
                 .padding(.horizontal, Metrics.gutter)
                 .frame(height: Metrics.search, alignment: .top)
 
@@ -227,11 +174,11 @@ struct SessionList: View {
                             // Pinned rows are simply first: no header, only a little air above them.
                             Color.clear.frame(height: Metrics.pinnedTop)
                         } else {
-                            GroupHeader(group: group, folded: folded) { store.toggleFold(group.label) }
+                            GroupHeader(group: group, folded: folded, bare: compact) { store.toggleFold(group.label) }
                         }
                         VStack(spacing: Metrics.rowSpacing) {
                             ForEach(folded ? [] : group.sessions) { session in
-                                SessionRow(session: session,
+                                SessionRow(session: session, compact: compact,
                                            action: { store.jump(to: session) },
                                            onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
@@ -248,7 +195,7 @@ struct SessionList: View {
             }
 
             if let waiting = store.firstWaiting {
-                WaitingCard(session: waiting, count: store.waitingCount) {
+                WaitingCard(session: waiting, count: store.waitingCount, bare: compact) {
                     store.jump(to: waiting)
                 }
                 .padding(.horizontal, Metrics.gutter)
@@ -256,25 +203,28 @@ struct SessionList: View {
             }
 
             if store.desktopNeedsPermission {
-                PermissionCard { store.requestDesktopPermission() }
+                PermissionCard(bare: compact) { store.requestDesktopPermission() }
                     .padding(.horizontal, Metrics.gutter)
                     .padding(.top, Metrics.cardTop)
             }
         }
         .padding(.bottom, Metrics.bottom)
         .frame(width: Metrics.listWidth)
+        .environment(\.layoutDirection, mirrored ? .rightToLeft : .leftToRight)
+        .allowsHitTesting(!compact) // the strip only shows; it opens before anything in it can be clicked
         .background(Theme.panel)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.ring.opacity(0.7), lineWidth: 1))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(compact && store.waitingCount > 0 ? Theme.violet : Theme.ring.opacity(0.7), lineWidth: 1))
         // The shadow comes from this plain shape, not from the list's content, so it is cheap to animate.
         .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            shape
                 .fill(Theme.panel)
-                .shadow(color: .black.opacity(0.38), radius: 16, x: 0, y: 8)
+                .shadow(color: .black.opacity(compact ? 0.3 : 0.38), radius: compact ? 9 : 16, x: 0, y: compact ? 4 : 8)
         )
         .contextMenu { WidgetMenu(store: store, controller: controller) }
     }
 
+    /// The mark and the name. It is also the handle the open list is moved by.
     private var header: some View {
         HStack(spacing: Metrics.symbolGap) {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -293,17 +243,92 @@ struct SessionList: View {
                     .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Theme.claude))
             }
+            Grip()
         }
         .padding(.horizontal, Metrics.margin)
         .padding(.top, Metrics.margin)
         .frame(height: Metrics.header, alignment: .top)
-        // In strip mode the list covers the strip, so the list's header is the handle to move both by.
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { _ in controller.listDragChanged() }
-                .onEnded { _ in controller.listDragEnded() }
-        )
+        // The whole header is the handle the open list is moved by; the grip says so.
+        .overlay(DragHandle(onDrag: { controller.listDragChanged() }, onEnd: { controller.listDragEnded() })
+            .help("Drag to move Juggle"))
+    }
+}
+
+/// Six dots: the sign for "drag me".
+struct Grip: View {
+    var body: some View {
+        VStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 3) {
+                    Circle().frame(width: 3, height: 3)
+                    Circle().frame(width: 3, height: 3)
+                }
+            }
+        }
+        .foregroundColor(Theme.secondary)
+        .frame(width: 20, height: Metrics.symbol)
+    }
+}
+
+/// An area that is dragged with the mouse: it reports every movement while the button is held, and the
+/// release. A plain AppKit view, because it must keep getting the mouse while its window moves under it.
+struct DragHandle: NSViewRepresentable {
+    let onDrag: () -> Void
+    let onEnd: () -> Void
+
+    func makeNSView(context: Context) -> Area { Area() }
+
+    func updateNSView(_ view: Area, context: Context) {
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+    }
+
+    final class Area: NSView {
+        var onDrag: (() -> Void)?
+        var onEnd: (() -> Void)?
+        private var moved = false
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { moved = false }
+        override func mouseDragged(with event: NSEvent) {
+            moved = true
+            onDrag?()
+        }
+        override func mouseUp(with event: NSEvent) {
+            if moved { onEnd?() }
+            moved = false
+        }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    }
+}
+
+/// The part of the list that shows: all of it, or (side strip, closed) only the column of icons.
+/// `lead` is how far in from the left edge it begins.
+struct ListShape: InsettableShape {
+    var lead: CGFloat
+    var width: CGFloat
+    var radius: CGFloat
+    var inset: CGFloat = 0
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get { AnimatablePair(AnimatablePair(lead, width), radius) }
+        set {
+            lead = newValue.first.first
+            width = newValue.first.second
+            radius = newValue.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let part = CGRect(x: rect.minX + lead, y: rect.minY, width: width, height: rect.height).insetBy(dx: inset, dy: inset)
+        return RoundedRectangle(cornerRadius: max(radius - inset, 0), style: .continuous).path(in: part)
+    }
+
+    func inset(by amount: CGFloat) -> ListShape {
+        var shape = self
+        shape.inset += amount
+        return shape
     }
 }
 
@@ -312,21 +337,27 @@ struct SessionList: View {
 struct GroupHeader: View {
     let group: SessionGroup
     let folded: Bool
+    /// Only the arrow will show (side strip, closed).
+    var bare = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            // The arrow in the icons' column, the name in line with the sessions' titles.
+            HStack(spacing: Metrics.symbolGap) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8, weight: .bold))
-                    .rotationEffect(.degrees(folded ? 0 : 90))
+                    // Down when open. (Laid out right-to-left the arrow itself is turned round, so the other way.)
+                    .rotationEffect(.degrees(folded ? 0 : direction == .rightToLeft ? -90 : 90))
                     .animation(.easeOut(duration: 0.15), value: folded)
-                    .frame(width: 10)
+                    .frame(width: Metrics.symbol)
                 Text(group.label)
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .opacity(bare ? 0 : 1)
                 Spacer(minLength: 6)
                 if folded {
                     if group.waiting > 0 {
@@ -508,6 +539,8 @@ struct ScrollWatcher: NSViewRepresentable {
 /// Filters the list as you type. Esc clears it.
 struct SearchBox: View {
     @Binding var query: String
+    /// Only the magnifier will show (side strip, closed): no plate behind it.
+    var bare = false
 
     var body: some View {
         HStack(spacing: Metrics.symbolGap) {
@@ -533,7 +566,7 @@ struct SearchBox: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.searchField)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.raised).opacity(bare ? 0 : 1))
     }
 }
 
@@ -657,6 +690,8 @@ struct ClaudeSpark: View {
 
 struct SessionRow: View {
     let session: Session
+    /// Only the icon will show (side strip, closed): no background, and the "unseen" dot on the icon.
+    var compact = false
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
@@ -670,6 +705,15 @@ struct SessionRow: View {
                 HStack(spacing: Metrics.symbolGap) {
                     StatusDot(status: session.status, size: Metrics.symbol)
                         .id(session.status) // restart the animation when the status changes
+                        // In the strip, where the row's end is out of sight, the "unseen" dot sits here.
+                        .overlay(alignment: .topTrailing) {
+                            Circle().fill(Theme.claude)
+                                .frame(width: 8, height: 8)
+                                .padding(1.5)
+                                .background(Circle().fill(Theme.panel))
+                                .offset(x: 2, y: -2)
+                                .opacity(compact && session.unseen ? 1 : 0)
+                        }
                     // A pinned session is away from its group, so its line says where it lives.
                     SessionText(session: session, origin: session.pinned ? session.originLabel : nil)
                         .help(session.pinned ? session.groupLabel : "")
@@ -724,7 +768,7 @@ struct SessionRow: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.row)
-        .background(background)
+        .background(background.opacity(compact ? 0 : 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { hovering = $0 }
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
@@ -821,6 +865,79 @@ struct StatusDot: View {
         }
         .frame(width: size, height: size)
         .onAppear { animate = true }
+    }
+}
+
+/// The pop-ups' window: beside the side strip one stands next to each session's icon; next to the
+/// round button they stack.
+struct ToastWindowView: View {
+    @ObservedObject var model: ToastModel
+
+    var body: some View {
+        if model.beside { ToastCallouts(model: model) } else { ToastStack(model: model) }
+    }
+}
+
+/// Side strip: a session that just stopped says so in a short line right beside its own icon, so the
+/// eye is already on the right session.
+struct ToastCallouts: View {
+    @ObservedObject var model: ToastModel
+
+    var body: some View {
+        ZStack(alignment: model.onRight ? .topLeading : .topTrailing) {
+            ForEach(model.items) { item in
+                Callout(item: item, model: model)
+                    .offset(y: (model.slots[item.id] ?? Metrics.margin + Metrics.symbol / 2) - Metrics.callout / 2)
+                    // It comes out of the strip and goes back into it.
+                    .transition(.offset(x: model.onRight ? -14 : 14).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.onRight ? .topLeading : .topTrailing)
+        .padding(Metrics.toastRoom)
+    }
+}
+
+/// One line beside the strip: the session's name and what happened. A click goes to the session.
+struct Callout: View {
+    let item: ToastItem
+    @ObservedObject var model: ToastModel
+    @State private var hovering = false
+
+    var body: some View {
+        let waiting = item.session.status == .waiting
+        HStack(spacing: 8) {
+            Text(item.session.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(item.text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(waiting ? Theme.violetText : Theme.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            if hovering {
+                Button { model.onClose?(item) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(Theme.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Metrics.callout)
+        .frame(maxWidth: Metrics.toastWidth, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(Capsule().fill(Theme.panel).shadow(color: .black.opacity(0.32), radius: 8, x: 0, y: 3))
+        .overlay(Capsule().strokeBorder(waiting ? Theme.violet : Theme.ring, lineWidth: 1))
+        .contentShape(Capsule())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.onOpen?(item) }
+        .help("Go to this session")
     }
 }
 
@@ -930,6 +1047,8 @@ struct ToastCard: View {
 struct WaitingCard: View {
     let session: Session
     let count: Int
+    /// Only the icon will show (side strip, closed): no plate behind it.
+    var bare = false
     let action: () -> Void
     @State private var animate = false
 
@@ -975,13 +1094,15 @@ struct WaitingCard: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
 /// Shown while "Watch Claude desktop chats" is on but macOS hasn't allowed Accessibility yet.
 struct PermissionCard: View {
+    /// Only the icon will show (side strip, closed): no plate behind it.
+    var bare = false
     let action: () -> Void
 
     var body: some View {
@@ -1017,6 +1138,6 @@ struct PermissionCard: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
     }
 }

@@ -92,17 +92,28 @@ final class ToastModel: ObservableObject {
     @Published var expanded = false
     /// The stack sits above the button (else below it).
     @Published var above = true
+    /// Side strip: each pop-up sits beside its session's icon, this far below the strip's top (its middle).
+    @Published var slots: [UUID: CGFloat] = [:]
+    /// Side strip: the pop-ups are to the right of the strip (it is on the left edge).
+    @Published var onRight = false
+    /// The pop-ups are drawn beside the strip's icons (else as one stack next to the round button).
+    @Published var beside = false
     var onHover: ((Bool) -> Void)?
     var onOpen: ((ToastItem) -> Void)?
     var onClose: ((ToastItem) -> Void)?
 }
 
-/// The widget: a round button that can be dragged anywhere. Hovering it opens the list of sessions
-/// above it (below, when there's no room above). While it's closed, a session that stops working
-/// shows its line for a few seconds.
+/// The widget, in one of two styles (see `WidgetStyle`); each has its own section below.
 ///
-/// The button, the list and the pop-up are three separate windows. The button's window never changes
+/// Round button: a button that can be dragged anywhere; hovering it opens the list above it (below,
+/// when there's no room above). Button and list are separate windows, and the button's never changes
 /// size, so the button can't move when the list opens or closes.
+///
+/// Side strip: the list itself, drawn narrow, at the screen's edge; under the mouse it grows to full
+/// size. One window and one set of views, so the icons of the strip are the icons of the rows.
+///
+/// What the two share is here once: where the widget was dropped, the open/closed state and its
+/// timing (`hoverChanged`, `setExpanded`), dragging, and the pop-ups for sessions that just stopped.
 final class PanelController: ObservableObject {
     /// The list is open (or opening). Closing sets this to false at once, while the list still fades out.
     private(set) var expanded = false
@@ -113,9 +124,15 @@ final class PanelController: ObservableObject {
     private var listAbove = true
     /// Where the list is on screen while open (without the room around it for its shadow).
     private var listRect = NSRect.zero
-    private var hoverWatch: Timer?
-    private var listDragStart: (mouse: NSPoint, widget: NSPoint, list: NSPoint)?
-    private var alignRight = true
+    private var listDragStart: (mouse: NSPoint, widget: NSPoint, list: NSPoint, anchor: NSPoint)?
+    /// The widget is on the right half of the screen: the list lines up with its right edge.
+    @Published private(set) var alignRight = true
+    /// Side strip mode: the whole list shows (else only its column of icons: the strip).
+    @Published private(set) var stripOpen = false
+    /// Only the list's column of icons shows.
+    var compact: Bool { style == .strip && !stripOpen }
+    private var pointerWatch: [Any] = []
+    private var pointerPoll: Timer?
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
     @Published private(set) var dragging = false
@@ -132,10 +149,7 @@ final class PanelController: ObservableObject {
         didSet {
             guard style != oldValue else { return }
             UserDefaults.standard.set(style.rawValue, forKey: "widgetStyle")
-            setExpanded(false, animated: false)
-            hideToast()
-            layout()
-            if keepListOpen { setExpanded(true) }
+            styleChanged()
         }
     }
     /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
@@ -207,12 +221,13 @@ final class PanelController: ObservableObject {
         // The list draws its own shadow, so the shadow moves and fades with it.
         listPanel.hasShadow = false
 
-        let buttonHost = HoverHostingView(rootView: WidgetView(store: store, controller: self))
+        let buttonHost = HoverHostingView(rootView: WidgetButton(store: store, controller: self))
         buttonHost.sizingOptions = []
         buttonHost.hoverInset = Metrics.badgeRoom
         buttonHost.onHover = { [weak self] inside in
-            self?.overButton = inside
-            self?.hoverChanged()
+            guard let self, self.style == .button else { return }
+            self.overButton = inside
+            self.hoverChanged()
         }
         panel.contentView = buttonHost
 
@@ -220,8 +235,10 @@ final class PanelController: ObservableObject {
         listHost.sizingOptions = [] // the window decides its size; the content follows
         listHost.hoverInset = Metrics.shadowRoom
         listHost.onHover = { [weak self] inside in
-            self?.overList = inside
-            self?.hoverChanged()
+            // (The side strip goes by where the mouse is, not by its window: see pointerMoved.)
+            guard let self, self.style == .button else { return }
+            self.overList = inside
+            self.hoverChanged()
         }
         let stage = NSView(frame: NSRect(x: 0, y: 0, width: Metrics.listWidth, height: 300))
         stage.wantsLayer = true
@@ -233,7 +250,7 @@ final class PanelController: ObservableObject {
         listPanel.contentView = stage
         listView = listHost
 
-        let toastHost = NSHostingView(rootView: ToastStack(model: toast))
+        let toastHost = NSHostingView(rootView: ToastWindowView(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
         toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }
@@ -254,12 +271,49 @@ final class PanelController: ObservableObject {
             object: nil, queue: .main
         ) { [weak self] _ in self?.layout() }
 
+        styleChanged()
+    }
+
+    /// Puts on screen what the current style shows, and takes away what belongs to the other one.
+    /// Also the starting point: called once when Juggle starts.
+    private func styleChanged() {
+        collapseWork?.cancel()
+        collapseWork = nil
+        unmountWork?.cancel()
+        unmountWork = nil
+        generation += 1
+        expanded = false
+        overButton = false
+        overList = false
+        hideToast()
+        if !store.query.isEmpty { store.query = "" }
+        panel.orderOut(nil)
+        listPanel.orderOut(nil)
+        listView.layer?.removeAllAnimations()
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { stripOpen = false }
+        switch style {
+        case .button:
+            // The list is a window of its own that comes and goes.
+            listMounted = false
+            listView.alphaValue = 0
+        case .strip:
+            // The list is always there: as the strip, or at full size.
+            listMounted = true
+            listView.alphaValue = 1
+        }
+        watchPointer(style == .strip)
+        toast.beside = style == .strip
         layout()
         if widgetShown {
-            panel.orderFrontRegardless()
+            widgetWindow.orderFrontRegardless()
             if keepListOpen { DispatchQueue.main.async { [weak self] in self?.setExpanded(true) } }
         }
     }
+
+    /// The window that is on screen whenever the widget is: the button, or the strip (which is the list).
+    private var widgetWindow: NSWindow { style == .strip ? listPanel : panel }
 
     /// A click on the button. With the list kept open there is nothing to toggle.
     func toggle() {
@@ -268,23 +322,24 @@ final class PanelController: ObservableObject {
 
     /// Hide the whole widget, or bring it back (menu bar, keyboard shortcut, right-click menu).
     /// Hidden stays hidden the next time Juggle starts: the menu bar icon brings it back.
-    func toggleVisibility() { setShown(!panel.isVisible) }
+    func toggleVisibility() { setShown(!widgetShown) }
 
     func show() { setShown(true) }
 
     private func setShown(_ shown: Bool) {
-        if shown {
-            layout()
-            panel.orderFrontRegardless()
-            if keepListOpen { setExpanded(true) }
-        } else {
-            setExpanded(false)
-            hideToast()
-            panel.orderOut(nil)
-        }
         if widgetShown != shown {
             widgetShown = shown
             UserDefaults.standard.set(!shown, forKey: "widgetHidden")
+        }
+        if shown {
+            layout()
+            widgetWindow.orderFrontRegardless()
+            if keepListOpen { setExpanded(true) }
+        } else {
+            setExpanded(false, animated: false)
+            hideToast()
+            panel.orderOut(nil)
+            listPanel.orderOut(nil)
         }
     }
 
@@ -292,13 +347,6 @@ final class PanelController: ObservableObject {
 
     private func hoverChanged() {
         if dragging { return }
-        if style == .strip {
-            // The list opens over the strip, so the two windows' enter and exit events overlap and can
-            // go missing. Where the mouse is settles it.
-            let mouse = NSEvent.mouseLocation
-            overButton = panel.isVisible && NSMouseInRect(mouse, circleRect, false)
-            overList = expanded && NSMouseInRect(mouse, listRect, false)
-        }
         if overButton || overList || keepListOpen {
             collapseWork?.cancel()
             collapseWork = nil
@@ -326,60 +374,159 @@ final class PanelController: ObservableObject {
     private func setExpanded(_ value: Bool, animated: Bool = true) {
         collapseWork?.cancel()
         collapseWork = nil
-        guard value != expanded else { return }
+        guard value != expanded, widgetShown || !value else { return }
         generation += 1
-        let current = generation
         unmountWork?.cancel()
         unmountWork = nil
-        if value {
-            guard panel.isVisible else { return }
-            hideToast()
-            expanded = true
-            // 1. Build the list (still invisible) and put its window in place: under the button's, or
-            //    over the strip, which it grows out of.
-            listMounted = true
+        if value { hideToast() }
+        expanded = value
+        if !value { overList = false }
+        switch style {
+        case .button: value ? openButtonList() : closeButtonList(animated: animated)
+        case .strip: setStripOpen(value, animated: animated)
+        }
+    }
+
+    // MARK: - Side strip mode: the strip is the list itself, at its smallest
+
+    /// How the strip grows into the list and back: quick at first, then a long soft landing.
+    static let stripMotion = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
+
+    /// The strip is not a second view: it is the open list with everything but its column of icons
+    /// covered. So an icon is in the same place closed and open (you keep your eye on the session you
+    /// were looking at), and opening only uncovers what is beside the icons. The window always has
+    /// the list's size (what is not drawn lets the mouse through), so nothing moves or is resized.
+    private func setStripOpen(_ open: Bool, animated: Bool) {
+        if open {
             layout()
-            listPanel.order(style == .strip ? .above : .below, relativeTo: panel.windowNumber)
-            if style == .strip {
-                // Keep checking where the mouse is while the list covers the strip (see hoverChanged).
-                hoverWatch?.invalidate()
-                let watch = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.hoverChanged() }
-                RunLoop.main.add(watch, forMode: .common)
-                hoverWatch = watch
-            }
-            // 2. On the next turn, with the list built, let it spring in. Starting the animation only now
-            //    keeps the building out of it, and a list that was closing turns around from where it is.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == current else { return }
-                self.animateList(open: true)
-            }
         } else {
-            expanded = false
-            overList = false
-            hoverWatch?.invalidate()
-            hoverWatch = nil
-            let finish = { [weak self] in
+            if !store.query.isEmpty { store.query = "" }
+            // The search box may hold the keyboard, and this window stays on screen: hand it back.
+            if listPanel.isKeyWindow {
+                listPanel.makeFirstResponder(nil)
+                listPanel.orderOut(nil)
+                listPanel.orderFrontRegardless()
+            }
+        }
+        var change = Transaction(animation: animated ? Self.stripMotion : nil)
+        change.disablesAnimations = !animated
+        withTransaction(change) { stripOpen = open }
+    }
+
+    /// The strip has no window of its own to tell the mouse came or went, so it goes by where the mouse
+    /// is: on the strip while closed, on the list while open.
+    private func pointerMoved() {
+        guard style == .strip, widgetShown, !dragging else { return }
+        let inside = NSMouseInRect(NSEvent.mouseLocation, expanded ? listRect : circleRect, false)
+        guard inside != overList || (inside && !expanded) else { return }
+        overList = inside
+        hoverChanged()
+    }
+
+    /// Follows the mouse (in other apps too) while the strip is what's on screen. The slow timer is
+    /// only a net under it: for a mouse that holds still while the strip changes around it.
+    private func watchPointer(_ on: Bool) {
+        pointerWatch.forEach { NSEvent.removeMonitor($0) }
+        pointerWatch = []
+        pointerPoll?.invalidate()
+        pointerPoll = nil
+        guard on else { return }
+        let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: moves, handler: { [weak self] _ in self?.pointerMoved() }) {
+            pointerWatch.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: moves, handler: { [weak self] event in
+            self?.pointerMoved()
+            return event
+        }) {
+            pointerWatch.append(local)
+        }
+        let poll = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in self?.pointerMoved() }
+        RunLoop.main.add(poll, forMode: .common)
+        pointerPoll = poll
+    }
+
+    /// The list on the screen's left or right edge (the nearer one to where it was dropped), at the
+    /// height it was dropped at; the strip is its column of icons, on the edge's side.
+    private func layoutStrip(in visible: NSRect) {
+        let inset = Metrics.edge
+        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
+        let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
+            * (Metrics.cardTop + Metrics.card)
+        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
+        let room = (visible.height - 2 * inset).rounded(.down)
+        let height = max(min(fixed + rows, Metrics.maxListHeight, room), fixed + Metrics.row)
+        let scroll = height - fixed
+        if scroll != scrollHeight { scrollHeight = scroll }
+        let right = xFraction > 0.5
+        if right != alignRight { alignRight = right }
+        let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + height / 2),
+                     visible.maxY - inset - height / 2)
+        listRect = NSRect(x: right ? visible.maxX - inset - Metrics.listWidth : visible.minX + inset,
+                          y: (cy - height / 2).rounded(), width: Metrics.listWidth, height: height)
+        // The strip: the part of the list that holds the icons.
+        circleRect = NSRect(x: right ? listRect.maxX - Metrics.stripLead - Metrics.strip : listRect.minX + Metrics.stripLead,
+                            y: listRect.minY, width: Metrics.strip, height: height)
+        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
+        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
+        if toastPanel.isVisible { layoutToasts(count: toast.items.count) }
+    }
+
+    /// Where a session's icon is in the strip: how far below the list's top its middle lies.
+    /// Nil when it has none in view (its group is folded, or it is further down than the list shows).
+    private func stripSlot(of id: String) -> CGFloat? {
+        var y = Metrics.header + Metrics.search
+        let end = y + scrollHeight
+        for group in store.groups {
+            y += group.label == Session.pinnedSection ? Metrics.pinnedTop : Metrics.groupLabel
+            if store.isFolded(group.label) { continue }
+            for session in group.sessions {
+                if session.id == id { return y + Metrics.row <= end ? y + Metrics.row / 2 : nil }
+                y += Metrics.row + Metrics.rowSpacing
+            }
+            y -= Metrics.rowSpacing
+        }
+        return nil
+    }
+
+    // MARK: - Round button mode: the list is a window of its own, next to the button
+
+    private func openButtonList() {
+        let current = generation
+        // 1. Build the list (still invisible) and put its window in place, under the button's.
+        listMounted = true
+        layout()
+        listPanel.order(.below, relativeTo: panel.windowNumber)
+        // 2. On the next turn, with the list built, let it spring in. Starting the animation only now
+        //    keeps the building out of it, and a list that was closing turns around from where it is.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == current else { return }
+            self.animateList(open: true)
+        }
+    }
+
+    private func closeButtonList(animated: Bool) {
+        let current = generation
+        let finish = { [weak self] in
+            guard let self, self.generation == current else { return }
+            // Closing the list's window also hands the keyboard back, if the search box had it.
+            self.listPanel.orderOut(nil)
+            if !self.store.query.isEmpty { self.store.query = "" }
+            // Keep the views a while: opening again soon is then instant.
+            let work = DispatchWorkItem { [weak self] in
                 guard let self, self.generation == current else { return }
-                // Closing the list's window also hands the keyboard back, if the search box had it.
-                self.listPanel.orderOut(nil)
-                if !self.store.query.isEmpty { self.store.query = "" }
-                // Keep the views a while: opening again soon is then instant.
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, self.generation == current else { return }
-                    self.listMounted = false
-                }
-                self.unmountWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
+                self.listMounted = false
             }
-            if animated {
-                // The list fades and settles back toward the button; only then is its window taken away.
-                animateList(open: false, completion: finish)
-            } else {
-                listView.layer?.removeAllAnimations()
-                listView.layer?.mask = nil
-                listView.alphaValue = 0
-                finish()
-            }
+            self.unmountWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
+        }
+        if animated {
+            // The list fades and settles back toward the button; only then is its window taken away.
+            animateList(open: false, completion: finish)
+        } else {
+            listView.layer?.removeAllAnimations()
+            listView.alphaValue = 0
+            finish()
         }
     }
 
@@ -412,11 +559,6 @@ final class PanelController: ObservableObject {
             return
         }
         listPanel.contentView?.layoutSubtreeIfNeeded()
-        if style == .strip {
-            growList(layer, open: open, completion: completion)
-            return
-        }
-        layer.mask = nil
         let resting = restingTransform(of: layer)
         // Start from what is on screen right now, so a change of mind mid-way turns around smoothly.
         let moving = layer.animation(forKey: "list.move") != nil || layer.animation(forKey: "list.fade") != nil
@@ -461,83 +603,29 @@ final class PanelController: ObservableObject {
         CATransaction.commit()
     }
 
-    /// The strip's way of opening: the list lies over the strip, and what shows of it grows from the
-    /// strip's own outline to the whole list (and shrinks back to it). Nothing in the list moves or is
-    /// drawn again; only the window onto it changes, so it reads as the strip itself widening.
-    private func growList(_ layer: CALayer, open: Bool, completion: (() -> Void)?) {
-        layer.removeAnimation(forKey: "list.move")
-        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // The strip's outline and the whole list, in the list layer's own coordinates.
-        var small = circleRect.offsetBy(dx: -listPanel.frame.minX, dy: -listPanel.frame.minY)
-        if layer.contentsAreFlipped() { small.origin.y = layer.bounds.height - small.maxY }
-        let smallPath = CGPath(roundedRect: small, cornerWidth: 16, cornerHeight: 16, transform: nil)
-        let fullPath = CGPath(roundedRect: layer.bounds, cornerWidth: 16, cornerHeight: 16, transform: nil)
-
-        let old = layer.mask as? CAShapeLayer
-        let moving = old?.animation(forKey: "grow") != nil || layer.animation(forKey: "list.fade") != nil
-        let fromPath = moving ? (old?.presentation()?.path ?? smallPath) : (open ? smallPath : fullPath)
-        let fromOpacity = moving ? (layer.presentation()?.opacity ?? layer.opacity) : (open ? 0 : layer.opacity)
-        layer.removeAnimation(forKey: "list.fade")
-
-        let mask = CAShapeLayer()
-        mask.frame = layer.bounds
-        mask.path = open ? fullPath : smallPath
-        let current = generation
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            // Fully open, the list needs no window onto it (and must not keep one: it changes size).
-            if open, let self, self.generation == current, self.expanded { layer.mask = nil }
-            completion?()
-        }
-        layer.mask = still ? nil : mask
-        listView.alphaValue = open ? 1 : 0
-
-        let grow = CABasicAnimation(keyPath: "path")
-        grow.fromValue = fromPath
-        grow.toValue = open ? fullPath : smallPath
-        grow.duration = open ? 0.34 : 0.22
-        grow.timingFunction = open ? CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-                                   : CAMediaTimingFunction(controlPoints: 0.4, 0, 0.6, 1)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = fromOpacity
-        fade.toValue = open ? 1 : 0
-        if open {
-            fade.duration = 0.12
-            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        } else {
-            // It shrinks first and only fades as it reaches the strip, which is waiting underneath.
-            fade.duration = 0.22
-            fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.7, 0, 1, 1)
-        }
-        mask.add(grow, forKey: "grow")
-        layer.add(fade, forKey: "list.fade")
-        CATransaction.commit()
-    }
-
     // MARK: - Dragging
 
-    /// The open list is dragged by its header (strip mode, where the list covers the strip): strip and
-    /// list move together, and on release the strip settles on the nearer edge.
-    func listDragChanged() {
-        guard style == .strip, expanded || listDragStart != nil else { return }
-        let mouse = NSEvent.mouseLocation
+    /// The open list is dragged by its header: everything on screen moves together and the list stays
+    /// open. On release the widget settles (the strip on the nearer edge) and the list takes its place.
+    func listDragChanged(to mouse: NSPoint = NSEvent.mouseLocation) {
+        guard expanded || listDragStart != nil else { return }
         if listDragStart == nil {
             hideToast()
             dragging = true
-            listDragStart = (mouse, panel.frame.origin, listPanel.frame.origin)
+            listDragStart = (mouse, panel.frame.origin, listPanel.frame.origin, circleRect.origin)
         }
         guard let start = listDragStart else { return }
         let dx = mouse.x - start.mouse.x, dy = mouse.y - start.mouse.y
-        panel.setFrameOrigin(NSPoint(x: start.widget.x + dx, y: start.widget.y + dy))
+        if style == .button { panel.setFrameOrigin(NSPoint(x: start.widget.x + dx, y: start.widget.y + dy)) }
         listPanel.setFrameOrigin(NSPoint(x: start.list.x + dx, y: start.list.y + dy))
-        circleRect.origin = NSPoint(x: start.widget.x + dx + Metrics.badgeRoom, y: start.widget.y + dy + Metrics.badgeRoom)
+        circleRect.origin = NSPoint(x: start.anchor.x + dx, y: start.anchor.y + dy)
     }
 
     func listDragEnded() {
         guard listDragStart != nil else { return }
         listDragStart = nil
         dragEnded()
-        hoverChanged()
+        if style == .strip { pointerMoved() }
     }
 
     /// Called continuously while the round button is dragged: it follows the mouse.
@@ -631,41 +719,6 @@ final class PanelController: ObservableObject {
         if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
     }
 
-    /// The side strip: on the screen's left or right edge (the nearer one to where it was dropped), at the
-    /// height it was dropped at. The list opens over it.
-    private func layoutStrip(in visible: NSRect) {
-        let inset = Metrics.edge, width = Metrics.strip
-        let strip = store.stripSessions()
-        let height = Metrics.stripHeight(icons: strip.shown.count, more: strip.hidden > 0)
-        let right = xFraction > 0.5
-        if right != alignRight { alignRight = right }
-        let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + height / 2), visible.maxY - inset - height / 2)
-        circleRect = NSRect(x: right ? visible.maxX - inset - width : visible.minX + inset,
-                            y: (cy - height / 2).rounded(), width: width, height: height)
-        let stripFrame = circleRect.insetBy(dx: -Metrics.badgeRoom, dy: -Metrics.badgeRoom)
-        if panel.frame != stripFrame { panel.setFrame(stripFrame, display: true) }
-
-        guard expanded else { return }
-        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
-        let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
-            * (Metrics.cardTop + Metrics.card)
-        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
-        let room = (visible.height - 2 * inset).rounded(.down)
-        let listHeight = max(min(fixed + rows, Metrics.maxListHeight, room), fixed + Metrics.row)
-        let scroll = listHeight - fixed
-        if scroll != scrollHeight { scrollHeight = scroll }
-        // Over the strip: the same outer edge and the same top (moved up only as far as the screen's
-        // bottom edge demands), so the list is the strip grown wider and taller.
-        listRect = NSRect(
-            x: right ? circleRect.maxX - Metrics.listWidth : circleRect.minX,
-            y: max(min(circleRect.maxY, visible.maxY - inset) - listHeight, visible.minY + inset).rounded(),
-            width: Metrics.listWidth,
-            height: listHeight
-        )
-        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
-        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
-    }
-
     // MARK: - Pop-ups
 
     /// How long a pop-up stays.
@@ -674,11 +727,15 @@ final class PanelController: ObservableObject {
     private func showToast(_ session: Session, _ text: String) {
         // Only news: what Juggle learns while it is starting up is the state of things, not an event.
         guard Date().timeIntervalSince(startedAt) > 5 else { return }
-        guard !expanded, !dragging, panel.isVisible, currentScreen != nil else { return }
+        guard !expanded, !dragging, widgetShown, currentScreen != nil else { return }
         toastGeneration += 1
         let item = ToastItem(session: session, text: text)
         // News about a session replaces what was showing about it.
         let stale = toast.items.filter { $0.session.id == session.id }.map(\.id)
+        if style == .strip {
+            // Beside its session's icon (beside the mark, when the session has no icon in view).
+            toast.slots[item.id] = stripSlot(of: session.id) ?? Metrics.margin + Metrics.symbol / 2
+        }
         stale.forEach { toastTimers.removeValue(forKey: $0)?.cancel() }
         layoutToasts(count: toast.items.count - stale.count + 1)
         toastPanel.orderFrontRegardless()
@@ -721,6 +778,7 @@ final class PanelController: ObservableObject {
     private func toastHoverChanged(_ inside: Bool) {
         toastHoverWork?.cancel()
         toastHoverWork = nil
+        if style == .strip { return } // beside the strip each stands alone: nothing to spread out
         if inside {
             guard !toast.expanded, !toast.items.isEmpty else { return }
             toastTimers.values.forEach { $0.cancel() }
@@ -756,16 +814,18 @@ final class PanelController: ObservableObject {
         let height = max(ToastStack.height(count: count, expanded: spread),
                          toastPanel.isVisible ? ToastStack.height(count: toast.items.count, expanded: toast.expanded) : 0)
         if style == .strip {
-            // Beside the strip, from its top down (from its bottom up when there is no room below).
-            let down = circleRect.maxY - tallest >= visible.minY + Metrics.edge
-            if toast.above == down { toast.above = !down }
-            let stack = NSRect(
+            // One beside each session's icon (beside the mark, for a session without an icon in view).
+            var slots = toast.slots // (one just being added has its place already, and keeps it)
+            for item in toast.items {
+                slots[item.id] = stripSlot(of: item.session.id) ?? Metrics.margin + Metrics.symbol / 2
+            }
+            if toast.slots != slots { toast.slots = slots }
+            if toast.onRight == alignRight { toast.onRight = !alignRight }
+            let beside = NSRect(
                 x: alignRight ? circleRect.minX - Metrics.gap - Metrics.toastWidth : circleRect.maxX + Metrics.gap,
-                y: down ? circleRect.maxY - height : circleRect.minY,
-                width: Metrics.toastWidth,
-                height: height
+                y: circleRect.minY, width: Metrics.toastWidth, height: circleRect.height
             )
-            let frame = stack.insetBy(dx: -Metrics.toastRoom, dy: -Metrics.toastRoom)
+            let frame = beside.insetBy(dx: -Metrics.toastRoom, dy: -Metrics.toastRoom)
             if toastPanel.frame != frame { toastPanel.setFrame(frame, display: true) }
             return
         }
@@ -791,6 +851,7 @@ final class PanelController: ObservableObject {
         toastGeneration += 1
         guard toastPanel.isVisible || !toast.items.isEmpty else { return }
         toast.items = []
+        toast.slots = [:]
         toast.expanded = false
         toastPanel.orderOut(nil)
     }
@@ -800,18 +861,12 @@ final class PanelController: ObservableObject {
 enum Metrics {
     /// The round button.
     static let circle: CGFloat = 56
-    /// The side strip: its width, its icons, the room between and around them, and how many it shows.
+    /// The side strip: the part of the list that holds its icons. How wide it is, and how far inside
+    /// the list's edge it begins (the icons sit in its middle).
     static let strip: CGFloat = 44
-    static let stripIcon: CGFloat = 28
-    static let stripSpacing: CGFloat = 6
-    static let stripPad: CGFloat = 8
-    static let stripMark: CGFloat = 28
-    static let stripMore: CGFloat = 14
-    static let stripLimit = 10
-
-    static func stripHeight(icons: Int, more: Bool) -> CGFloat {
-        2 * stripPad + stripMark + CGFloat(icons) * (stripSpacing + stripIcon) + (more ? stripSpacing + stripMore : 0)
-    }
+    static var stripLead: CGFloat { gutter + inner - (strip - symbol) / 2 }
+    /// A pop-up beside the strip, level with its session's icon.
+    static let callout: CGFloat = 36
     /// Room around the button, inside its window, for the count that sits on its rim.
     static let badgeRoom: CGFloat = 8
     /// Between the button and the list or pop-up.
