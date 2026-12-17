@@ -325,6 +325,29 @@ final class SessionStore: ObservableObject {
     private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
 
+    /// A data folder two running copies of the desktop app share (so they share one login), until the user
+    /// has acknowledged it. The list shows a card for it.
+    @Published private(set) var sharedFolder: String? {
+        didSet { onChange?() }
+    }
+
+    /// Two copies on one folder: said once per folder.
+    func acknowledgeSharedFolder() {
+        guard let folder = sharedFolder else { return }
+        var seen = UserDefaults.standard.stringArray(forKey: "sharedFolderHintsSeen") ?? []
+        seen.append(folder)
+        UserDefaults.standard.set(seen, forKey: "sharedFolderHintsSeen")
+        checkSharedFolders()
+    }
+
+    private func checkSharedFolders() {
+        let seen = Set(UserDefaults.standard.stringArray(forKey: "sharedFolderHintsSeen") ?? [])
+        let folders = NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
+            .map { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) }
+        let shared = Profiles.sharedFolders(folders).first { !seen.contains($0) }
+        if shared != sharedFolder { sharedFolder = shared }
+    }
+
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
     @Published private(set) var desktopNeedsPermission = false {
         didSet { onChange?() }
@@ -372,6 +395,7 @@ final class SessionStore: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.desktopCopiesChanged() }
             }
         }
+        checkSharedFolders()
         desktopWatcher = DesktopWatcher(store: self)
         desktopWatcher?.onPermissionChange = { [weak self] needs in
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
@@ -988,6 +1012,7 @@ final class SessionStore: ObservableObject {
     /// stays until that ends). A copy that started: its sessions are read now.
     private func desktopCopiesChanged() {
         Profiles.shared.lookAtRunning() // (a copy started on a folder never seen before)
+        checkSharedFolders()
         history.rescanSoon(after: 0.3)
         let folders = runningDesktopFolders()
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))

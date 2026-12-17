@@ -434,6 +434,17 @@ struct SessionList: View {
                     .padding(.horizontal, Metrics.gutter)
                     .padding(.top, Metrics.cardTop)
             }
+
+            if let folder = store.sharedFolder {
+                let name = (folder as NSString).lastPathComponent
+                PermissionCard(bare: compact, symbol: "person.2", title: "Two Claude windows share one folder",
+                               detail: "\u{201C}\(name)\u{201D} \u{00B7} one login for both", button: "OK") {
+                    store.acknowledgeSharedFolder()
+                }
+                .help("Both copies of the Claude app use \(folder), so they share one login: signing in to another account in either one changes it for both the next time they start. Give each account its own folder (open -n -a Claude --args --user-data-dir=<folder>).")
+                .padding(.horizontal, Metrics.gutter)
+                .padding(.top, Metrics.cardTop)
+            }
         }
         .padding(.bottom, Metrics.bottom)
         .frame(width: Metrics.listWidth)
@@ -1612,21 +1623,26 @@ struct WaitingCard: View {
 struct PermissionCard: View {
     /// Only the icon will show (side strip, closed): no plate behind it.
     var bare = false
+    var symbol = "hand.raised"
+    var title = "Allow watching the Claude app"
+    var detail = "Turn on Juggle in Accessibility"
+    var button = "Open"
     let action: () -> Void
 
     var body: some View {
         HStack(spacing: Metrics.symbolGap) {
             Tile().overlay(
-                Image(systemName: "hand.raised")
+                Image(systemName: symbol)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Ink.needsYou.colour)
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Allow watching the Claude app")
+                Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
-                Text("Turn on Juggle in Accessibility")
+                    .lineLimit(1)
+                Text(detail)
                     .font(.system(size: 11))
                     .ink(.quiet)
                     .lineLimit(1)
@@ -1634,7 +1650,7 @@ struct PermissionCard: View {
             .besideIcons()
             Spacer(minLength: 0)
             Button(action: action) {
-                Text("Open")
+                Text(button)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 56, height: 28)

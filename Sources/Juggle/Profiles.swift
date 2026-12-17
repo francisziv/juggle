@@ -105,6 +105,11 @@ final class Profiles {
         return Array(Set(list + [defaults])).sorted().filter { Self.isProfile($0, kind) || $0 == defaults }
     }
 
+    /// The folders (real paths) that more than one running copy uses, from each copy's folder.
+    static func sharedFolders(_ copies: [String]) -> [String] {
+        Dictionary(grouping: copies.map(real), by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
+    }
+
     /// Whether a folder holds a profile of this kind, from what is in it (never from its name).
     static func isProfile(_ folder: String, _ kind: Kind) -> Bool {
         let fm = FileManager.default
