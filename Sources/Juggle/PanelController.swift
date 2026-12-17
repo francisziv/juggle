@@ -1092,9 +1092,10 @@ enum Metrics {
     static let search: CGFloat = searchField + 4
     static let groupLabel: CGFloat = 26
     static let row: CGFloat = 48
-    /// Corner radius of what lies on the list (a row's plate, the search box, a card): the list's own
-    /// 22 less the 6 they are set in by, so their corners run parallel to its.
-    static let plate: CGFloat = 16
+    /// Corner radius of what lies on the list (a row's plate, the search box, a card): half a row, so a
+    /// plate's ends run round its symbol at the same distance all the way (`inner` + half a `symbol`).
+    /// Anything lower than a row is simply round at the ends.
+    static let plate: CGFloat = row / 2
     static let rowSpacing: CGFloat = 2
     static let cardTop: CGFloat = 8
     static let card: CGFloat = 48

@@ -415,13 +415,6 @@ struct SessionList: View {
                 }
                 .padding(.horizontal, Metrics.gutter)
             }
-            // Closed, a short line parts Juggle's own two symbols from the sessions' (as a Dock's does),
-            // half-way between them. (A list in groups begins with a group's own line.)
-            .overlay(alignment: .topLeading) {
-                Hairline()
-                    .offset(x: (Metrics.strip - Hairline.width) / 2, y: -1)
-                    .opacity(compact && groups.first?.headed != true ? 1 : 0)
-            }
 
             if let id = controller.waitingCard, let waiting = store.sessions.first(where: { $0.id == id }) {
                 WaitingCard(session: waiting, count: store.waitingCount, bare: compact) { go(to: waiting) }

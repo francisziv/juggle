@@ -43,7 +43,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.account) codeAccount = msg.account;
   if (msg?.type === "poll") {
     // A claude.ai tab came to the front: its Code session counts as seen now, not in half a minute.
-    pollCode();
+    pollSoon();
     return;
   }
   if (msg?.type === "status" && msg.id) {
@@ -87,6 +87,22 @@ chrome.runtime.onInstalled.addListener(async () => {
 const CODE_RECENT_MS = 24 * 3600 * 1000;
 let codeAccount = "";
 let polling = false;
+let lastPoll = 0;
+
+// Between the half-minute rounds, ask again only when it matters (a claude.ai tab came to the front),
+// and not more than every few seconds.
+function pollSoon() {
+  if (Date.now() - lastPoll > 5000) pollCode();
+}
+
+async function claudeTabInFront() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return !!(tab && tab.url && tab.url.startsWith("https://claude.ai/"));
+  } catch (e) {
+    return false;
+  }
+}
 
 async function claudeJSON(path, headers = {}) {
   const response = await fetch(`https://claude.ai${path}`, { credentials: "include", headers: { accept: "application/json", ...headers } });
@@ -110,6 +126,7 @@ async function seenSession() {
 async function pollCode() {
   if (polling) return;
   polling = true;
+  lastPoll = Date.now();
   try {
     const answer = await claudeJSON("/v1/code/sessions?statuses=active&statuses=paused&statuses=failed&limit=50",
       { "anthropic-version": "2023-06-01" });
@@ -139,8 +156,8 @@ async function pollCode() {
 }
 
 chrome.alarms.create("code", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === "code") pollCode(); });
-chrome.runtime.onStartup.addListener(pollCode);
-chrome.windows.onFocusChanged.addListener(() => pollCode());
-chrome.tabs.onActivated.addListener(() => pollCode());
-pollCode();
+chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === "code") pollSoon(); });
+chrome.runtime.onStartup.addListener(pollSoon);
+chrome.windows.onFocusChanged.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
+chrome.tabs.onActivated.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
+pollSoon();

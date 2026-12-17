@@ -282,6 +282,9 @@ final class SessionStore: ObservableObject {
     /// repeat where a session stands; a hook event says something happened. So their first report is only
     /// catching up (the session may have finished hours ago) and is not announced; a later change is.
     private var heardFrom: Set<String> = []
+    /// When the Chrome extension last listed each Claude Code session on the web. Their state comes from
+    /// that list, not from the session's own activity, so a session can be quiet for hours and still be current.
+    private var webCodeHeard: [String: Date] = [:]
     /// Called when a session stops working: it finished, hit an error, or needs the user.
     var onNotice: ((Session, String) -> Void)?
 
@@ -553,6 +556,7 @@ final class SessionStore: ObservableObject {
             default: status = .done
             }
             states["web-\(item.id)"] = (status, item.status == "failed", date)
+            webCodeHeard["web-\(item.id)"] = Date()
             let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return ScannedSession(
                 id: "web-\(item.id)",
@@ -925,8 +929,11 @@ final class SessionStore: ObservableObject {
         var list = sessions.filter { $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window }
         // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
         // the chat isn't running any more as far as we can tell.
+        // (A Claude Code session on the web is listed with its state every half minute: it is current
+        // for as long as that list keeps coming.)
         for i in list.indices where list[i].kind == .web && list[i].status != .done
-            && now.timeIntervalSince(list[i].lastUpdate) > 150 {
+            && now.timeIntervalSince(list[i].lastUpdate) > 150
+            && now.timeIntervalSince(webCodeHeard[list[i].id] ?? .distantPast) > 150 {
             list[i].status = .done
             list[i].since = list[i].lastUpdate
         }
