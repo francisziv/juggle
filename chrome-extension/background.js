@@ -212,7 +212,7 @@ async function reloadIfUpdated() {
     const { loadedFiles, loadedAt } = await chrome.storage.local.get(["loadedFiles", "loadedAt"]);
     if (!loadedFiles) return noteOwnFiles();
     // (Not twice in a minute, whatever happens.)
-    if (Date.now() - (loadedAt || 0) < 60 * 1000) return;
+    if (Date.now() - (Number(loadedAt) || 0) < 60 * 1000) return;
     if ((await ownFiles()) !== loadedFiles) {
       await chrome.storage.local.set({ loadedAt: Date.now() });
       chrome.runtime.reload();

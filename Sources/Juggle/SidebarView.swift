@@ -441,7 +441,9 @@ struct SessionList: View {
                                detail: "\u{201C}\(name)\u{201D} \u{00B7} one login for both", button: "OK") {
                     store.acknowledgeSharedFolder()
                 }
-                .help("Both copies of the Claude app use \(folder), so they share one login: signing in to another account in either one changes it for both the next time they start. Give each account its own folder (open -n -a Claude --args --user-data-dir=<folder>).")
+                .help("Both copies of the Claude app use \(folder), so they share one login: signing in to another "
+                      + "account in either one changes it for both the next time they start. Give each account its "
+                      + "own folder (open -n -a Claude --args --user-data-dir=<folder>).")
                 .padding(.horizontal, Metrics.gutter)
                 .padding(.top, Metrics.cardTop)
             }
@@ -592,14 +594,13 @@ struct GroupHeader: View {
                     .font(.system(size: 8, weight: .bold))
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .animation(.easeOut(duration: 0.15), value: folded)
-                    .opacity(bare ? 0 : 1)
+                    .opacity(bare ? 0 : hovering ? 1 : 0.62)
                     .frame(width: Metrics.symbol)
                     // Closed to a strip, an arrow would say "scroll". There a group is a short line
                     // between icons, and a folded one three dots in the colour of what is going on inside.
                     // (Raised a little: centred in the air between the icons above and below it.)
                     .overlay { stripSign.offset(y: -2).opacity(bare ? 1 : 0) }
-                Text(group.label)
-                    .font(.system(size: 11, weight: .semibold))
+                label
                     .lineLimit(1)
                     .truncationMode(.middle)
                     // The name first (the chips give way to it), but folded it leaves room for at least one.
@@ -629,6 +630,22 @@ struct GroupHeader: View {
         .onHover { hovering = $0 }
         .pointer(.pointingHand, menu: true)
         .help(folded ? "Show these sessions" : "Fold this group")
+    }
+
+    /// A section label, not a third kind of title: where the sessions run, in small tracked capitals, then
+    /// the account in plain case, each a step quieter than a session's second line. So a title (white,
+    /// mixed case), its second line and the label above them read apart at a glance.
+    private var label: Text {
+        let parts = group.label.components(separatedBy: " · ")
+        let source = Text(parts[0].uppercased())
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.6)
+            .foregroundColor(Theme.chipText.opacity(hovering ? 0.95 : 0.62))
+        guard parts.count > 1 else { return source }
+        let account = Text("  " + parts.dropFirst().joined(separator: " · "))
+            .font(.system(size: 11, weight: .regular))
+            .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.5))
+        return source + account
     }
 
     @ViewBuilder private var stripSign: some View {
@@ -1211,9 +1228,9 @@ struct SessionRow: View, Equatable {
 /// A session's title, and under it its status, how long ago, and its project folder.
 struct SessionText: View {
     let session: Session
-    var extra: String? = nil
+    var extra: String?
     /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
-    var origin: String? = nil
+    var origin: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

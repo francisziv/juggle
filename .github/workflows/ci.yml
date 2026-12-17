@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install swiftlint shellcheck
+      - run: bash scripts/check.sh lint
+
+  types:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash scripts/check.sh types
+
+  unit:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh unit
+
+  e2e:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh e2e
+
+  # Delivery: every change on main builds Juggle.app, ready to download from the run's page.
+  app:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, types, unit, e2e]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/bundle.sh dist/Juggle.app
+      - run: ditto -c -k --keepParent dist/Juggle.app dist/Juggle.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Juggle
+          path: dist/Juggle.zip

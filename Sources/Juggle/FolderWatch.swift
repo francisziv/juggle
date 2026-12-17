@@ -12,13 +12,15 @@ final class FolderWatch {
     private var stream: FSEventStreamRef?
     private(set) var paths: [String] = []
 
-    /// Watches these folders (only those that exist), replacing what was watched before.
-    func watch(_ folders: [String]) {
+    /// Watches these folders (only those that exist), replacing what was watched before. Returns whether
+    /// that changed what is watched (a change made before the watch began is then not seen by it).
+    @discardableResult
+    func watch(_ folders: [String]) -> Bool {
         let existing = folders.filter { FileManager.default.fileExists(atPath: $0) }.sorted()
-        guard existing != paths else { return }
+        guard existing != paths else { return false }
         stop()
         paths = existing
-        guard !existing.isEmpty else { return }
+        guard !existing.isEmpty else { return true }
 
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
@@ -30,10 +32,11 @@ final class FolderWatch {
         }
         let flags = UInt32(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
         guard let stream = FSEventStreamCreate(nil, callback, &context, existing as CFArray,
-                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags) else { return }
+                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags) else { return true }
         FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
         self.stream = stream
+        return true
     }
 
     func stop() {

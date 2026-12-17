@@ -160,3 +160,34 @@ final class ProfileScenarioTests: XCTestCase {
         XCTAssertNil(Profiles.dataFolder(arguments: ["--other"]))
     }
 }
+
+/// Reading a process's start record (arguments and environment), as the kernel gives it.
+final class ProcArgsTests: XCTestCase {
+    private func record(argc: Int32, _ strings: [String], padding: Int = 3) -> ArraySlice<UInt8> {
+        var bytes = withUnsafeBytes(of: argc.littleEndian) { Array($0) }
+        for (n, s) in strings.enumerated() {
+            bytes += Array(s.utf8) + [0]
+            if n == 0 { bytes += [UInt8](repeating: 0, count: padding) } // (after the executable's path)
+        }
+        return bytes[...]
+    }
+
+    func testArgumentsAndEnvironment() throws {
+        let p = try XCTUnwrap(Profiles.parseProcArgs(record(argc: 2, ["/bin/claude", "claude", "--user-data-dir=/a b", "CLAUDE_CONFIG_DIR=/c=d", "X=1"])))
+        XCTAssertEqual(p.args, ["claude", "--user-data-dir=/a b"])
+        XCTAssertEqual(p.env, ["CLAUDE_CONFIG_DIR": "/c=d", "X": "1"])
+    }
+
+    func testAnEmptyArgumentKeepsItsPlace() throws {
+        let p = try XCTUnwrap(Profiles.parseProcArgs(record(argc: 3, ["/bin/claude", "claude", "", "--x", "HOME=/h"])))
+        XCTAssertEqual(p.args, ["claude", "", "--x"])
+        XCTAssertEqual(p.env, ["HOME": "/h"])
+    }
+
+    func testBrokenRecords() {
+        XCTAssertNil(Profiles.parseProcArgs([1, 0, 0][...]), "too short")
+        XCTAssertNil(Profiles.parseProcArgs(record(argc: -1, ["/bin/x", "x"])), "a negative count")
+        XCTAssertNil(Profiles.parseProcArgs(record(argc: 5, ["/bin/x", "x"])), "fewer arguments than counted")
+        XCTAssertEqual(Profiles.parseProcArgs(record(argc: 0, ["/bin/x"]))?.args, [])
+    }
+}

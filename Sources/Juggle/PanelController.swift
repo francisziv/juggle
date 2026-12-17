@@ -459,7 +459,8 @@ final class PanelController: ObservableObject {
         expanded = value
         if !value { overList = false }
         switch style {
-        case .button: value ? openButtonList() : closeButtonList(animated: animated)
+        case .button:
+            if value { openButtonList() } else { closeButtonList(animated: animated) }
         case .strip: setStripOpen(value, animated: animated)
         }
     }

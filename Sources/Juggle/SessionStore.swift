@@ -163,10 +163,12 @@ struct Session: Identifiable, Equatable, Codable {
         let s = max(0, Int(now.timeIntervalSince(since)))
         let text: String
         // (A session that has just finished says so: a bare "now" would read as still going.)
-        if s < 60 { return status == .done ? "just now" : "now" }
-        else if s < 3600 { text = "\(s / 60)m" }
-        else if s < 48 * 3600 { text = "\(s / 3600)h" }
-        else { text = "\(s / 86400)d" }
+        switch s {
+        case ..<60: return status == .done ? "just now" : "now"
+        case ..<3600: text = "\(s / 60)m"
+        case ..<(48 * 3600): text = "\(s / 3600)h"
+        default: text = "\(s / 86400)d"
+        }
         return status == .done ? text + " ago" : text
     }
 
@@ -378,13 +380,14 @@ final class SessionStore: ObservableObject {
             self.merge(found, atLaunch: !self.scannedOnce)
             self.scannedOnce = true
         }
-        history.start()
         folderWatch.onChange = { [weak self] paths in
             guard let self else { return }
             // A session file appeared or went: a process started or ended. A record changed: read it.
             if paths.contains(where: { $0.contains("/sessions/") }) { self.watchExits() }
             self.history.rescanSoon(after: 0.3)
         }
+        watchProfileFolders() // (before the first look, so nothing written meanwhile goes unseen)
+        history.start()
 
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -671,6 +674,22 @@ final class SessionStore: ObservableObject {
         }
         if !shownElsewhere.isEmpty { sessions.removeAll { shownElsewhere.contains($0.id) } }
         merge(found)
+
+        // A cloud session claude.ai no longer lists was deleted or archived: it leaves, pin and all, unless
+        // a window of the desktop app shows it this moment. (Only from a whole list: the extension asks for
+        // at most 50, so a full one may have left some out.)
+        if !account.isEmpty, let listed = p.sessions, listed.count < 50 {
+            let ids = Set(listed.map { "desktop-code-\($0.id)" })
+            let gone = Set(sessions.lazy.filter { s in
+                s.id.hasPrefix("desktop-code-session_") && !ids.contains(s.id) && !self.desktopShown.contains(s.id)
+                    && (s.account == account || s.account.hasPrefix(account + " · "))
+            }.map(\.id))
+            if !gone.isEmpty {
+                sessions.removeAll { gone.contains($0.id) }
+                savedPins.subtract(gone)
+                scheduleSave()
+            }
+        }
 
         var list = sessions
         var notices: [Session] = []
@@ -993,7 +1012,8 @@ final class SessionStore: ObservableObject {
     private func watchProfileFolders() {
         let cli = HistoryScanner.configDirs().map { $0 + "/sessions" }
         let desktop = Profiles.shared.desktopFolders().flatMap { [$0 + "/claude-code-sessions", $0 + "/local-agent-mode-sessions"] }
-        folderWatch.watch(cli + desktop)
+        // Folders that started being watched may have changed before: look again.
+        if folderWatch.watch(cli + desktop), scannedOnce { history.rescanSoon(after: 0.3) }
     }
 
     /// The data folders (real paths) of the desktop app's copies running now.
@@ -1260,8 +1280,7 @@ final class SessionStore: ObservableObject {
     }
 
     private static var stateURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Juggle/state.json")
+        Config.dataFolder.appendingPathComponent("state.json")
     }
 
     private func load() {
@@ -1578,8 +1597,7 @@ final class SessionStore: ObservableObject {
         var lines = ["#!/bin/zsh"]
         if !s.cwd.isEmpty { lines.append("cd \(quoted(s.cwd)) 2>/dev/null") }
         // The account is chosen by the config folder; the default folder means the variable is not set.
-        let defaultDir = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
-        let account = !s.configDir.isEmpty && s.configDir != defaultDir
+        let account = !s.configDir.isEmpty && Profiles.real(s.configDir) != Profiles.defaultCLI
             ? "export CLAUDE_CONFIG_DIR=\(quoted(s.configDir))" : "unset CLAUDE_CONFIG_DIR"
         // The program by its path where we can find it; else `command claude`, which skips aliases and
         // functions. Run through a login zsh, so it has the PATH and settings of their terminal.

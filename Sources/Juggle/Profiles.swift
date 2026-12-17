@@ -41,10 +41,9 @@ final class Profiles {
     private static let forgetAfter: TimeInterval = 30 * 24 * 3600
 
     /// `home` and `file` are the user's home folder and where the list is kept (others only in tests).
-    init(home: String = NSHomeDirectory(), file: URL? = nil) {
+    init(home: String = Config.home, file: URL? = nil) {
         self.home = home
-        self.file = file ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Juggle/profiles.json")
+        self.file = file ?? Config.dataFolder.appendingPathComponent("profiles.json")
         load()
         // Whatever the list says, the two default folders are always looked at.
         saw(.desktop, desktopDefaultPath)
@@ -234,16 +233,37 @@ final class Profiles {
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
-        let argc = Int(buffer.withUnsafeBytes { $0.load(as: Int32.self) })
-        // After the count: the executable's path, then the arguments, then the environment.
-        let parts = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
-        guard parts.count > argc else { return nil }
-        let args = Array(parts[1...argc])
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0 else { return nil }
+        return parseProcArgs(buffer.prefix(size))
+    }
+
+    /// Reads the kernel's record of a process's start (KERN_PROCARGS2): a 32-bit argument count, the
+    /// executable's path, NUL padding, then that many arguments (empty ones included) and the environment,
+    /// each ending in a NUL. Nil for a record that doesn't hold together.
+    static func parseProcArgs(_ bytes: ArraySlice<UInt8>) -> (args: [String], env: [String: String])? {
+        guard bytes.count > 4 else { return nil }
+        let start = bytes.startIndex
+        let argc = Int(Int32(littleEndian: bytes[start..<start + 4].withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }))
+        guard argc >= 0 else { return nil }
+        var i = start + 4
+        // The executable's path, then the padding after it.
+        while i < bytes.endIndex, bytes[i] != 0 { i += 1 }
+        while i < bytes.endIndex, bytes[i] == 0 { i += 1 }
+        func next() -> String? {
+            guard i < bytes.endIndex, let end = bytes[i...].firstIndex(of: 0) else { return nil }
+            defer { i = end + 1 }
+            return String(decoding: bytes[i..<end], as: UTF8.self)
+        }
+        var args: [String] = []
+        args.reserveCapacity(argc)
+        for _ in 0..<argc {
+            guard let arg = next() else { return nil }
+            args.append(arg)
+        }
         var env: [String: String] = [:]
-        for part in parts.dropFirst(1 + argc) {
-            guard let eq = part.firstIndex(of: "=") else { continue }
-            env[String(part[..<eq])] = String(part[part.index(after: eq)...])
+        while let entry = next(), !entry.isEmpty {
+            guard let eq = entry.firstIndex(of: "=") else { continue }
+            env[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
         }
         return (args, env)
     }

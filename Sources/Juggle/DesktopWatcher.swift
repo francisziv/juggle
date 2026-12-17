@@ -44,7 +44,8 @@ final class DesktopWatcher {
     /// Called with true while watching is on but the Accessibility switch isn't, false once it is.
     var onPermissionChange: ((Bool) -> Void)?
 
-    private let approvalText = try! NSRegularExpression(
+    // swiftlint:disable:next force_try
+    private let approvalText = try! NSRegularExpression( // (a fixed pattern: it compiles or no build would work)
         pattern: "^(allow once|always allow|allow for this chat|allow|approve|deny)$",
         options: [.caseInsensitive]
     )
@@ -546,6 +547,7 @@ final class DesktopWatcher {
 
     private func element(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
         guard let v = value(el, attr), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        // (A CF type, checked by its type id above.) swiftlint:disable:next force_cast
         return (v as! AXUIElement)
     }
 
@@ -555,7 +557,7 @@ final class DesktopWatcher {
 
     private func url(_ el: AXUIElement) -> String? {
         guard let v = value(el, "AXURL") else { return nil }
-        if CFGetTypeID(v) == CFURLGetTypeID() { return (v as! URL).absoluteString }
+        if let url = v as? URL { return url.absoluteString }
         return v as? String
     }
 }

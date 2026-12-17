@@ -58,6 +58,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum Config {
+    private static let env = ProcessInfo.processInfo.environment
+
     /// Local port the Claude Code hook posts to. Keep in sync with scripts/sessions-hook.sh.
-    static let port: UInt16 = 47823
+    /// (JUGGLE_PORT and JUGGLE_HOME let the end-to-end tests run Juggle beside the user's own, in a
+    /// throwaway home folder: see scripts/e2e.sh.)
+    static let port: UInt16 = env["JUGGLE_PORT"].flatMap { UInt16($0) } ?? 47823
+
+    /// The home folder Juggle looks in for Claude's folders and keeps its own list under.
+    static let home: String = env["JUGGLE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+
+    /// Where Juggle keeps its files.
+    static var dataFolder: URL {
+        URL(fileURLWithPath: home).appendingPathComponent("Library/Application Support/Juggle")
+    }
 }
