@@ -49,15 +49,21 @@ final class HistoryScanner {
     }
 
     /// Something just happened in a session (a hook fired): look again shortly, once.
-    func rescanSoon() {
-        guard soon == nil else { return }
+    func rescanSoon(after delay: TimeInterval = 2) {
+        let due = Date().addingTimeInterval(delay)
+        // One pending look at a time, the sooner one winning.
+        if soon != nil, let soonDue, soonDue <= due { return }
+        soon?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.soon = nil
+            self?.soonDue = nil
             self?.scan()
         }
         soon = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        soonDue = due
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+    private var soonDue: Date?
 
     private func scan() {
         queue.async { [weak self] in

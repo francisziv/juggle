@@ -319,6 +319,9 @@ final class SessionStore: ObservableObject {
     private var exitSources: [pid_t: DispatchSourceProcess] = [:]
     private var saveWork: DispatchWorkItem?
     private let history = HistoryScanner()
+    /// The folders where Claude keeps a file per running session (CLI) and its record of each session (the
+    /// desktop app): a change there is read within a moment.
+    private let folderWatch = FolderWatch()
     private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
 
@@ -348,10 +351,17 @@ final class SessionStore: ObservableObject {
         history.onResult = { [weak self] found, book in
             guard let self else { return }
             self.accounts = book
+            self.watchProfileFolders()
             self.merge(found, atLaunch: !self.scannedOnce)
             self.scannedOnce = true
         }
         history.start()
+        folderWatch.onChange = { [weak self] paths in
+            guard let self else { return }
+            // A session file appeared or went: a process started or ended. A record changed: read it.
+            if paths.contains(where: { $0.contains("/sessions/") }) { self.watchExits() }
+            self.history.rescanSoon(after: 0.3)
+        }
 
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -955,6 +965,13 @@ final class SessionStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Watches every known profile's folder of running sessions and folders of session records.
+    private func watchProfileFolders() {
+        let cli = HistoryScanner.configDirs().map { $0 + "/sessions" }
+        let desktop = Profiles.shared.desktopFolders().flatMap { [$0 + "/claude-code-sessions", $0 + "/local-agent-mode-sessions"] }
+        folderWatch.watch(cli + desktop)
+    }
+
     /// The data folders (real paths) of the desktop app's copies running now.
     private func runningDesktopFolders() -> Set<String> {
         Set(NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
@@ -970,7 +987,8 @@ final class SessionStore: ObservableObject {
     /// A copy of the desktop app quit: its sessions leave the list (a Code session whose process still runs
     /// stays until that ends). A copy that started: its sessions are read now.
     private func desktopCopiesChanged() {
-        history.rescanSoon()
+        Profiles.shared.lookAtRunning() // (a copy started on a folder never seen before)
+        history.rescanSoon(after: 0.3)
         let folders = runningDesktopFolders()
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
         let gone = sessions.filter { $0.kind == .desktop && !$0.dataDir.isEmpty && !folders.contains($0.dataDir) && !live.contains($0.id) }
