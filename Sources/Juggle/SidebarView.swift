@@ -72,8 +72,13 @@ struct WidgetButton: View {
                 .frame(width: Self.markSize, height: Self.markSize)
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
+        // On the rim, top right, and reaching past it: clear of the mark, which it used to sit on.
         .overlay(alignment: .topTrailing) {
-            if store.unseenCount > 0 { CountBadge(count: store.unseenCount) }
+            if store.unseenCount > 0 {
+                CountBadge(count: store.unseenCount)
+                    .offset(x: 6, y: -6)
+                    .help("\(store.unseenCount) changed since you last looked")
+            }
         }
         .contentShape(Circle())
         .gesture(
@@ -84,6 +89,7 @@ struct WidgetButton: View {
         )
         .onAppear { pulse = true }
         .contextMenu { WidgetMenu(store: store, controller: controller) }
+        .padding(Metrics.badgeRoom)
     }
 }
 
@@ -93,12 +99,16 @@ struct CountBadge: View {
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 11, weight: .heavy, design: .rounded))
+            .monospacedDigit()
             .foregroundColor(.white)
-            .padding(.horizontal, 4)
-            .frame(minWidth: 17, minHeight: 17)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 20, minHeight: 20)
             .background(Capsule().fill(Theme.claude))
-            .overlay(Capsule().strokeBorder(Theme.panel, lineWidth: 1.5))
+            // A dark gap all round, so it reads as its own thing and not as part of what is behind it.
+            .padding(2)
+            .background(Capsule().fill(Theme.panel))
+            .fixedSize()
     }
 }
 
@@ -108,7 +118,8 @@ struct WidgetMenu: View {
 
     var body: some View {
         Button("Clear finished sessions") { store.clearDone() }
-        Button("Hide Juggle (⌃⌥J)") { controller.toggleVisibility() }
+        Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
+        Toggle("Keep the list open", isOn: $controller.keepListOpen)
         Toggle("Watch Claude desktop chats (beta)", isOn: $store.watchDesktop)
         Button("Save Claude app debug snapshot") { store.saveDesktopDebugSnapshot() }
         Divider()
@@ -145,21 +156,21 @@ struct SessionList: View {
                         .frame(maxWidth: .infinity, minHeight: controller.scrollHeight, maxHeight: controller.scrollHeight)
                     }
                     ForEach(groups) { group in
-                        Text(group.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Theme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, Metrics.inner)
-                            .padding(.bottom, 5)
-                            .frame(maxWidth: .infinity, minHeight: Metrics.groupLabel, maxHeight: Metrics.groupLabel,
-                                   alignment: .bottomLeading)
+                        let folded = store.isFolded(group.label)
+                        if group.label == Session.pinnedSection {
+                            // Pinned rows are simply first: no header, only a little air above them.
+                            Color.clear.frame(height: Metrics.pinnedTop)
+                        } else {
+                            GroupHeader(group: group, folded: folded) { store.toggleFold(group.label) }
+                        }
                         VStack(spacing: Metrics.rowSpacing) {
-                            ForEach(group.sessions) { session in
+                            ForEach(folded ? [] : group.sessions) { session in
                                 SessionRow(session: session,
                                            action: { store.jump(to: session) },
+                                           onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
                                 .contextMenu {
+                                    Button(session.pinned ? "Unpin" : "Pin to top") { store.togglePin(session.id) }
                                     Button("Remove from list") { store.remove(session.id) }
                                     WidgetMenu(store: store, controller: controller)
                                 }
@@ -216,16 +227,67 @@ struct SessionList: View {
                     .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Theme.claude))
             }
-            Text("\(store.sessions.count) · 24 h")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(Theme.chipText)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.raised))
         }
         .padding(.horizontal, Metrics.margin)
         .padding(.top, Metrics.margin)
         .frame(height: Metrics.header, alignment: .top)
+    }
+}
+
+/// A group's header: its name, and a click folds the group away or opens it again.
+/// While folded, it says what is going on inside: how many need you, are working, changed unseen.
+struct GroupHeader: View {
+    let group: SessionGroup
+    let folded: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                    .animation(.easeOut(duration: 0.15), value: folded)
+                    .frame(width: 10)
+                Text(group.label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                if folded {
+                    if group.waiting > 0 {
+                        chip("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", text: .white, fill: Theme.violet)
+                    }
+                    if group.thinking > 0 {
+                        chip("\(group.thinking) working", text: Theme.claude, fill: Theme.raised)
+                    }
+                    if group.unseen > 0 {
+                        chip("\(group.unseen) unseen", text: .white, fill: Theme.claude)
+                    }
+                    chip("\(group.sessions.count)", text: Theme.chipText, fill: Theme.raised)
+                }
+            }
+            .foregroundColor(hovering ? Theme.chipText : Theme.secondary)
+            .padding(.horizontal, Metrics.inner)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, minHeight: Metrics.groupLabel, maxHeight: Metrics.groupLabel, alignment: .bottomLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(folded ? "Show these sessions" : "Fold this group")
+    }
+
+    private func chip(_ label: String, text: Color, fill: Color) -> some View {
+        Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(text)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .frame(height: 16)
+            .background(Capsule().fill(fill))
     }
 }
 
@@ -324,7 +386,15 @@ struct ScrollWatcher: NSViewRepresentable {
             observers = []
         }
 
+        /// This view is as large as the scrolling content, so its own size changing means the content's did.
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            measureSoon()
+        }
+
         /// After the current layout pass: sizes are final then, and SwiftUI state may be changed.
+        /// And twice more a little later: a list that is growing, shrinking or being resized with its
+        /// window settles over a few passes, and not every one of them is announced.
         func measureSoon() {
             guard !pending else { return }
             pending = true
@@ -332,7 +402,16 @@ struct ScrollWatcher: NSViewRepresentable {
                 self?.pending = false
                 self?.measure()
             }
+            settle += 1
+            let current = settle
+            for delay in [0.12, 0.4] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.settle == current || delay > 0.3 else { return }
+                    self.measure()
+                }
+            }
         }
+        private var settle = 0
 
         private func measure() {
             guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
@@ -506,9 +585,11 @@ struct ClaudeSpark: View {
 struct SessionRow: View {
     let session: Session
     let action: () -> Void
+    let onPin: () -> Void
     let onClose: () -> Void
     @State private var hovering = false
     @State private var hoveringClose = false
+    @State private var hoveringPin = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -516,35 +597,55 @@ struct SessionRow: View {
                 HStack(spacing: Metrics.symbolGap) {
                     StatusDot(status: session.status, size: Metrics.symbol)
                         .id(session.status) // restart the animation when the status changes
-                    SessionText(session: session)
+                    // A pinned session is away from its group, so its line says where it lives.
+                    SessionText(session: session, origin: session.pinned ? session.groupLabel : nil)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            // One place at the end of the row: the "unseen" dot, and the remove button while the mouse
-            // is on the row. Both end on the list's right margin.
+            // One place at the end of the row. At rest: the "unseen" dot, or the pin of a pinned session.
+            // While the mouse is on the row: the pin and remove buttons. All end on the list's right margin.
             ZStack(alignment: .trailing) {
-                if session.unseen {
-                    Circle()
-                        .fill(Theme.claude)
-                        .frame(width: 8, height: 8)
-                        .opacity(hovering ? 0 : 1)
-                        .help("Changed since you last went to it")
+                Group {
+                    if session.unseen {
+                        Circle()
+                            .fill(Theme.claude)
+                            .frame(width: 8, height: 8)
+                            .help("Changed since you last went to it")
+                    } else if session.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(Theme.secondary)
+                    }
                 }
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(hoveringClose ? .white : Theme.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
-                        .contentShape(Circle())
+                .opacity(hovering ? 0 : 1)
+                HStack(spacing: 0) {
+                    Button(action: onPin) {
+                        Image(systemName: session.pinned ? "pin.slash" : "pin")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(hoveringPin ? .white : Theme.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringPin = $0 }
+                    .help(session.pinned ? "Unpin" : "Pin to top")
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(hoveringClose ? .white : Theme.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringClose = $0 }
+                    .help("Remove from list")
                 }
-                .buttonStyle(.plain)
                 .opacity(hovering ? 1 : 0) // only while the mouse is on the row
-                .onHover { hoveringClose = $0 }
-                .help("Remove from list")
             }
         }
         .padding(.horizontal, Metrics.inner)
@@ -573,6 +674,8 @@ struct SessionRow: View {
 struct SessionText: View {
     let session: Session
     var extra: String? = nil
+    /// Where the session lives ("CLI · you@work.com"), for rows shown outside their group.
+    var origin: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -593,6 +696,7 @@ struct SessionText: View {
 
     private func subtitle(at date: Date) -> String {
         var parts = [extra ?? session.status.label, session.elapsed(at: date)]
+        if let origin, !origin.isEmpty { parts.append(origin) }
         if !session.project.isEmpty { parts.append(session.project) }
         return parts.joined(separator: " · ")
     }
@@ -642,28 +746,106 @@ struct StatusDot: View {
     }
 }
 
-/// The brief pop-up next to the closed widget: the line of the session that just stopped, and why.
-struct ToastView: View {
+/// The pop-ups next to the closed widget, one per session that just stopped. They stack the way
+/// toasts do on the web: the newest in front, up to two older ones peeking out behind it, smaller.
+/// Putting the mouse on the stack spreads it out so each can be read, and holds them there.
+struct ToastStack: View {
     @ObservedObject var model: ToastModel
 
+    /// The curve the stack moves on: quick at first, then a long soft landing.
+    static let motion = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
+    static let limit = 3
+    static let peek: CGFloat = 12
+    static let gap: CGFloat = 10
+
+    /// Height of the stack as drawn: collapsed (front one plus what peeks out) or spread out.
+    static func height(count: Int, expanded: Bool) -> CGFloat {
+        let n = CGFloat(min(max(count, 1), limit))
+        return expanded ? n * Metrics.toast + (n - 1) * gap : Metrics.toast + (n - 1) * peek
+    }
+
     var body: some View {
-        ZStack {
-            if let session = model.session {
-                HStack(spacing: 12) {
-                    StatusDot(status: session.status)
-                        .id(session.status)
-                    SessionText(session: session, extra: model.text)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 11)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.panel)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(session.status == .waiting ? Theme.violet : Theme.ring, lineWidth: 1))
+        // Away from the button: up when the stack is above it.
+        let away: CGFloat = model.above ? -1 : 1
+        ZStack(alignment: model.above ? .bottom : .top) {
+            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                let depth = CGFloat(min(index, Self.limit))
+                ToastCard(item: item, model: model, behind: index > 0 && !model.expanded)
+                    .scaleEffect(model.expanded ? 1 : 1 - 0.1 * depth, anchor: model.above ? .top : .bottom)
+                    .offset(y: away * depth * (model.expanded ? Metrics.toast + Self.gap : Self.peek))
+                    .opacity(index < Self.limit ? 1 : 0)
+                    .zIndex(Double(100 - index))
+                    // It comes from the button's side and leaves the same way.
+                    .transition(.offset(y: -away * Metrics.toast * 0.9).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: Metrics.toastWidth,
+               height: Self.height(count: model.items.count, expanded: model.expanded),
+               alignment: model.above ? .bottom : .top)
+        .contentShape(Rectangle()) // the gaps count too, so moving between spread-out pop-ups keeps them open
+        .onHover { model.onHover?($0) }
+        .padding(Metrics.toastRoom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.above ? .bottom : .top)
+    }
+}
+
+/// One pop-up: the session's line. A click goes to the session; the × or a drag to the right dismisses it.
+struct ToastCard: View {
+    let item: ToastItem
+    @ObservedObject var model: ToastModel
+    /// Behind the front one: only its shape shows.
+    let behind: Bool
+    @State private var hovering = false
+    @State private var drag: CGFloat = 0
+
+    var body: some View {
+        let session = item.session
+        HStack(spacing: Metrics.symbolGap) {
+            StatusDot(status: session.status, size: Metrics.symbol)
+                .id(session.status)
+            SessionText(session: session, extra: item.text, origin: session.groupLabel)
+            Spacer(minLength: 0)
+            Button { model.onClose?(item) } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(Theme.secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering ? 1 : 0)
+            .help("Dismiss")
+        }
+        .opacity(behind ? 0 : 1)
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25), value: behind)
+        .padding(.horizontal, 13)
+        .frame(width: Metrics.toastWidth, height: Metrics.toast)
+        .background(Theme.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(session.status == .waiting ? Theme.violet : Theme.ring, lineWidth: 1))
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Theme.panel)
+                .shadow(color: .black.opacity(0.32), radius: 9, x: 0, y: 4)
+        )
+        .offset(x: drag)
+        .opacity(1 - Double(min(drag / 160, 0.6)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.onOpen?(item) }
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { drag = max(0, $0.translation.width) }
+                .onEnded { value in
+                    if value.translation.width > 70 {
+                        model.onClose?(item)
+                    } else {
+                        withAnimation(ToastStack.motion) { drag = 0 }
+                    }
+                }
+        )
+        .help("Go to this session")
     }
 }
 

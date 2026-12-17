@@ -33,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Juggle brings the right Chrome tab or Claude window to the front when you click a session.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Juggle brings the right Chrome tab, terminal tab or Claude window to the front when you click a session.</string>
 </dict>
 </plist>
 PLIST

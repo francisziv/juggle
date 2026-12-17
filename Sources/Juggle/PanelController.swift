@@ -70,10 +70,23 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
-/// What the brief pop-up next to the closed widget shows.
+/// One pop-up: a session that just stopped, and what happened.
+struct ToastItem: Identifiable, Equatable {
+    let id = UUID()
+    let session: Session
+    let text: String
+}
+
+/// The pop-ups next to the closed widget, newest first.
 final class ToastModel: ObservableObject {
-    @Published var session: Session?
-    @Published var text = ""
+    @Published var items: [ToastItem] = []
+    /// The mouse is on the stack: the pop-ups are spread out, and stay.
+    @Published var expanded = false
+    /// The stack sits above the button (else below it).
+    @Published var above = true
+    var onHover: ((Bool) -> Void)?
+    var onOpen: ((ToastItem) -> Void)?
+    var onClose: ((ToastItem) -> Void)?
 }
 
 /// The widget: a round button that can be dragged anywhere. Hovering it opens the list of sessions
@@ -94,6 +107,16 @@ final class PanelController: ObservableObject {
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
     @Published private(set) var dragging = false
+    /// The list stays open for as long as the widget shows. Otherwise it opens under the mouse only.
+    @Published var keepListOpen = UserDefaults.standard.bool(forKey: "keepListOpen") {
+        didSet {
+            guard keepListOpen != oldValue else { return }
+            UserDefaults.standard.set(keepListOpen, forKey: "keepListOpen")
+            if keepListOpen { setExpanded(true) } else { hoverChanged() }
+        }
+    }
+    /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
+    @Published private(set) var widgetShown = !UserDefaults.standard.bool(forKey: "widgetHidden")
 
     private let panel: FloatingPanel
     private let listPanel: FloatingPanel
@@ -103,7 +126,10 @@ final class PanelController: ObservableObject {
     private let toast = ToastModel()
     private let store: SessionStore
     private var collapseWork: DispatchWorkItem?
-    private var toastWork: DispatchWorkItem?
+    private var toastTimers: [UUID: DispatchWorkItem] = [:]
+    private let startedAt = Date()
+    private var toastHoverWork: DispatchWorkItem?
+    private var toastGeneration = 0
     private var unmountWork: DispatchWorkItem?
     /// Counts openings and closings, so a step scheduled for an earlier one doesn't act on a later one.
     private var generation = 0
@@ -147,18 +173,20 @@ final class PanelController: ObservableObject {
             p.appearance = NSAppearance(named: .darkAqua)
             return p
         }
-        panel = makePanel(width: Metrics.circle, height: Metrics.circle)
+        // A little larger than the button: the "unseen" count sits on its rim and reaches past it.
+        panel = makePanel(width: Metrics.circle + 2 * Metrics.badgeRoom, height: Metrics.circle + 2 * Metrics.badgeRoom)
         listPanel = makePanel(width: Metrics.listWidth, height: 300)
         toastPanel = makePanel(width: Metrics.toastWidth, height: Metrics.toast)
+        // The pop-ups draw their own shadows, so a shadow moves and shrinks with its pop-up.
+        toastPanel.hasShadow = false
         listPanel.allowsKey = true
         listPanel.becomesKeyOnlyIfNeeded = true
         // The list draws its own shadow, so the shadow moves and fades with it.
         listPanel.hasShadow = false
-        toastPanel.ignoresMouseEvents = true
-        toastPanel.alphaValue = 0
 
         let buttonHost = HoverHostingView(rootView: WidgetButton(store: store, controller: self))
         buttonHost.sizingOptions = []
+        buttonHost.hoverInset = Metrics.badgeRoom
         buttonHost.onHover = { [weak self] inside in
             self?.overButton = inside
             self?.hoverChanged()
@@ -182,9 +210,15 @@ final class PanelController: ObservableObject {
         listPanel.contentView = stage
         listView = listHost
 
-        let toastHost = NSHostingView(rootView: ToastView(model: toast))
+        let toastHost = NSHostingView(rootView: ToastStack(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
+        toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }
+        toast.onClose = { [weak self] item in self?.dismissToast(item.id) }
+        toast.onOpen = { [weak self] item in
+            self?.dismissToast(item.id)
+            self?.store.jump(to: item.session)
+        }
 
         store.onChange = { [weak self] in
             DispatchQueue.main.async { self?.storeChanged() }
@@ -198,25 +232,37 @@ final class PanelController: ObservableObject {
         ) { [weak self] _ in self?.layout() }
 
         layout()
-        panel.orderFrontRegardless()
-    }
-
-    func toggle() { setExpanded(!expanded) }
-
-    /// Hide the whole widget, or bring it back (keyboard shortcut and right-click menu).
-    func toggleVisibility() {
-        if panel.isVisible {
-            setExpanded(false)
-            hideToast()
-            panel.orderOut(nil)
-        } else {
-            show()
+        if widgetShown {
+            panel.orderFrontRegardless()
+            if keepListOpen { DispatchQueue.main.async { [weak self] in self?.setExpanded(true) } }
         }
     }
 
-    func show() {
-        layout()
-        panel.orderFrontRegardless()
+    /// A click on the button. With the list kept open there is nothing to toggle.
+    func toggle() {
+        if !keepListOpen { setExpanded(!expanded) }
+    }
+
+    /// Hide the whole widget, or bring it back (menu bar, keyboard shortcut, right-click menu).
+    /// Hidden stays hidden the next time Juggle starts: the menu bar icon brings it back.
+    func toggleVisibility() { setShown(!panel.isVisible) }
+
+    func show() { setShown(true) }
+
+    private func setShown(_ shown: Bool) {
+        if shown {
+            layout()
+            panel.orderFrontRegardless()
+            if keepListOpen { setExpanded(true) }
+        } else {
+            setExpanded(false)
+            hideToast()
+            panel.orderOut(nil)
+        }
+        if widgetShown != shown {
+            widgetShown = shown
+            UserDefaults.standard.set(!shown, forKey: "widgetHidden")
+        }
     }
 
     // MARK: - Opening and closing the list
@@ -225,7 +271,7 @@ final class PanelController: ObservableObject {
         if dragging { return }
         collapseWork?.cancel()
         collapseWork = nil
-        if overButton || overList {
+        if overButton || overList || keepListOpen {
             setExpanded(true)
         } else {
             // While something is typed in the search box, the list stays open (Esc clears the search).
@@ -243,7 +289,7 @@ final class PanelController: ObservableObject {
     private func storeChanged() {
         layout()
         // The search was just cleared with the mouse already away: close as if it had left now.
-        if expanded, store.query.isEmpty, !overButton, !overList, collapseWork == nil { hoverChanged() }
+        if expanded, !keepListOpen, store.query.isEmpty, !overButton, !overList, collapseWork == nil { hoverChanged() }
     }
 
     private func setExpanded(_ value: Bool, animated: Bool = true) {
@@ -380,7 +426,7 @@ final class PanelController: ObservableObject {
             dragging = true
         }
         circleRect.origin = NSPoint(x: mouse.x - dragOffset.x, y: mouse.y - dragOffset.y)
-        panel.setFrameOrigin(circleRect.origin)
+        panel.setFrameOrigin(NSPoint(x: circleRect.minX - Metrics.badgeRoom, y: circleRect.minY - Metrics.badgeRoom))
     }
 
     /// On release: the widget stays where it was dropped (kept inside the screen).
@@ -396,6 +442,7 @@ final class PanelController: ObservableObject {
             yFraction = min(max((center.y - visible.minY) / max(visible.height, 1), 0), 1)
         }
         layout()
+        if keepListOpen { setExpanded(true) }
     }
 
     private static func id(of screen: NSScreen) -> UInt32? {
@@ -422,13 +469,14 @@ final class PanelController: ObservableObject {
         let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + d / 2), visible.maxY - inset - d / 2)
         // On whole points: windows are placed on whole points anyway, and the list is measured from here.
         circleRect = NSRect(x: (cx - d / 2).rounded(), y: (cy - d / 2).rounded(), width: d, height: d)
-        if panel.frame != circleRect { panel.setFrame(circleRect, display: true) }
+        let buttonFrame = circleRect.insetBy(dx: -Metrics.badgeRoom, dy: -Metrics.badgeRoom)
+        if panel.frame != buttonFrame { panel.setFrame(buttonFrame, display: true) }
 
         guard expanded else { return }
 
         // The list: above the button when it fits there (or there's more room), else below.
         // Its height follows all the sessions, not the search result, so it holds still while you type.
-        let rows = Metrics.rowsHeight(store.groupSizes)
+        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
         let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
             * (Metrics.cardTop + Metrics.card)
         let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
@@ -458,42 +506,119 @@ final class PanelController: ObservableObject {
     // MARK: - The brief pop-up
 
     /// A session just finished, hit an error or needs the user: say so next to the closed widget.
+    // MARK: - Pop-ups
+
+    /// How long a pop-up stays.
+    private static let toastTime: TimeInterval = 5
+
     private func showToast(_ session: Session, _ text: String) {
-        guard !expanded, !dragging, panel.isVisible, let screen = currentScreen else { return }
-        toast.session = session
-        toast.text = text
-        let visible = screen.visibleFrame
-        let above = circleRect.maxY + Metrics.gap + Metrics.toast <= visible.maxY - Metrics.edge
-        let x = circleRect.midX > visible.midX ? circleRect.maxX - Metrics.toastWidth : circleRect.minX
-        let frame = NSRect(
-            x: min(max(x, visible.minX + Metrics.edge), visible.maxX - Metrics.edge - Metrics.toastWidth),
-            y: above ? circleRect.maxY + Metrics.gap : circleRect.minY - Metrics.gap - Metrics.toast,
-            width: Metrics.toastWidth,
-            height: Metrics.toast
-        )
-        toastPanel.setFrame(frame, display: true)
+        // Only news: what Juggle learns while it is starting up is the state of things, not an event.
+        guard Date().timeIntervalSince(startedAt) > 5 else { return }
+        guard !expanded, !dragging, panel.isVisible, currentScreen != nil else { return }
+        toastGeneration += 1
+        let item = ToastItem(session: session, text: text)
+        // News about a session replaces what was showing about it.
+        let stale = toast.items.filter { $0.session.id == session.id }.map(\.id)
+        stale.forEach { toastTimers.removeValue(forKey: $0)?.cancel() }
+        layoutToasts(count: toast.items.count - stale.count + 1)
         toastPanel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.2
-            toastPanel.animator().alphaValue = 1
+        withAnimation(ToastStack.motion) {
+            toast.items.removeAll { stale.contains($0.id) }
+            toast.items.insert(item, at: 0)
+            // Past the three that show, a few wait their turn; older ones than that are let go.
+            if toast.items.count > 6 { toast.items.removeLast(toast.items.count - 6) }
         }
-        toastWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.hideToast() }
-        toastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+        if !toast.expanded { startToastTimer(item.id) }
     }
 
+    private func startToastTimer(_ id: UUID) {
+        toastTimers[id]?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.dismissToast(id) }
+        toastTimers[id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.toastTime, execute: work)
+    }
+
+    private func dismissToast(_ id: UUID) {
+        toastTimers.removeValue(forKey: id)?.cancel()
+        guard toast.items.contains(where: { $0.id == id }) else { return }
+        toastGeneration += 1
+        let current = toastGeneration
+        withAnimation(ToastStack.motion) { toast.items.removeAll { $0.id == id } }
+        // Once the leaving animation is over: fit the window to what is left, or take it away.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            guard let self, self.toastGeneration == current else { return }
+            if self.toast.items.isEmpty {
+                self.toast.expanded = false
+                self.toastPanel.orderOut(nil)
+            } else {
+                self.layoutToasts(count: self.toast.items.count)
+            }
+        }
+    }
+
+    /// The mouse came onto the stack or left it. On it, the pop-ups spread out and their clocks stop;
+    /// when it leaves, they gather again and each gets its full time back.
+    private func toastHoverChanged(_ inside: Bool) {
+        toastHoverWork?.cancel()
+        toastHoverWork = nil
+        if inside {
+            guard !toast.expanded, !toast.items.isEmpty else { return }
+            toastTimers.values.forEach { $0.cancel() }
+            toastTimers = [:]
+            toastGeneration += 1
+            layoutToasts(count: toast.items.count, expanded: true) // room first, then the movement
+            withAnimation(ToastStack.motion) { toast.expanded = true }
+        } else {
+            // A moment's grace, so crossing the edge of the stack doesn't fold it.
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.toast.expanded else { return }
+                self.toastGeneration += 1
+                let current = self.toastGeneration
+                withAnimation(ToastStack.motion) { self.toast.expanded = false }
+                self.toast.items.forEach { self.startToastTimer($0.id) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                    guard let self, self.toastGeneration == current, !self.toast.items.isEmpty else { return }
+                    self.layoutToasts(count: self.toast.items.count)
+                }
+            }
+            toastHoverWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+        }
+    }
+
+    /// Places the pop-ups' window next to the button, just large enough for the stack as it is
+    /// (or is about to be). It only ever grows before a movement and shrinks after one.
+    private func layoutToasts(count: Int, expanded: Bool? = nil) {
+        guard let screen = currentScreen else { return }
+        let visible = screen.visibleFrame
+        let spread = expanded ?? toast.expanded
+        let tallest = ToastStack.height(count: ToastStack.limit, expanded: true)
+        let above = circleRect.maxY + Metrics.gap + tallest <= visible.maxY - Metrics.edge
+        if toast.above != above { toast.above = above }
+        let height = max(ToastStack.height(count: count, expanded: spread),
+                         toastPanel.isVisible ? ToastStack.height(count: toast.items.count, expanded: toast.expanded) : 0)
+        let x = circleRect.midX > visible.midX ? circleRect.maxX - Metrics.toastWidth : circleRect.minX
+        let stack = NSRect(
+            x: min(max(x, visible.minX + Metrics.edge), visible.maxX - Metrics.edge - Metrics.toastWidth),
+            y: above ? circleRect.maxY + Metrics.gap : circleRect.minY - Metrics.gap - height,
+            width: Metrics.toastWidth,
+            height: height
+        )
+        let frame = stack.insetBy(dx: -Metrics.toastRoom, dy: -Metrics.toastRoom)
+        if toastPanel.frame != frame { toastPanel.setFrame(frame, display: true) }
+    }
+
+    /// Takes every pop-up away at once (the list is opening, or the widget is being moved or hidden).
     private func hideToast() {
-        toastWork?.cancel()
-        toastWork = nil
-        guard toastPanel.isVisible else { return }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.25
-            toastPanel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            guard let self, self.toastWork == nil else { return }
-            self.toastPanel.orderOut(nil)
-        })
+        toastHoverWork?.cancel()
+        toastHoverWork = nil
+        toastTimers.values.forEach { $0.cancel() }
+        toastTimers = [:]
+        toastGeneration += 1
+        guard toastPanel.isVisible || !toast.items.isEmpty else { return }
+        toast.items = []
+        toast.expanded = false
+        toastPanel.orderOut(nil)
     }
 }
 
@@ -501,6 +626,8 @@ final class PanelController: ObservableObject {
 enum Metrics {
     /// The round button.
     static let circle: CGFloat = 56
+    /// Room around the button, inside its window, for the count that sits on its rim.
+    static let badgeRoom: CGFloat = 8
     /// Between the button and the list or pop-up.
     static let gap: CGFloat = 8
     /// Closest the widget gets to the screen's edge.
@@ -531,11 +658,17 @@ enum Metrics {
     static let card: CGFloat = 52
     static let bottom: CGFloat = gutter
     static let toast: CGFloat = 58
+    /// Room around the pop-ups, inside their window, for their shadows.
+    static let toastRoom: CGFloat = 18
     static let toastWidth: CGFloat = 320
 
     /// Height of the sessions, given how many each group has.
-    static func rowsHeight(_ groups: [Int]) -> CGFloat {
-        if groups.isEmpty { return row } // the empty state takes one row
-        return groups.reduce(0) { $0 + groupLabel + CGFloat($1) * row + CGFloat(max($1 - 1, 0)) * rowSpacing }
+    /// Above the pinned rows, which have no header.
+    static let pinnedTop: CGFloat = 4
+
+    static func rowsHeight(_ groups: [Int], pinned: Int = 0) -> CGFloat {
+        if groups.isEmpty && pinned == 0 { return row } // the empty state takes one row
+        let top = pinned > 0 ? pinnedTop + CGFloat(pinned) * row + CGFloat(pinned - 1) * rowSpacing : 0
+        return groups.reduce(top) { $0 + groupLabel + CGFloat($1) * row + CGFloat(max($1 - 1, 0)) * rowSpacing }
     }
 }

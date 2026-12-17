@@ -90,7 +90,7 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Questions users ask
 
-- "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu). To quit completely: right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
+- "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu, and in the menu of Juggle's icon in the menu bar, which is how to bring back a hidden widget). To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
 - "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
 - "A session I removed came back." A removed row returns when that session is active again. Rows leave by themselves 24 hours after their last activity.
 - "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.

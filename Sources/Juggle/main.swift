@@ -1,7 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-// Entry point: a menu-bar-less, Dock-less app that only shows the floating panel.
+// Entry point: a Dock-less app: the floating widget, and an icon in the menu bar.
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
@@ -13,10 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController!
     private var server: HookServer!
     private var hotkey: Hotkey!
+    private var menuBar: MenuBarItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store = SessionStore()
         panel = PanelController(store: store)
+        menuBar = MenuBarItem(store: store, panel: panel)
 
         // Control+Option+J hides the panel and shows it again, from anywhere.
         hotkey = Hotkey(keyCode: kVK_ANSI_J, modifiers: controlKey | optionKey) { [weak self] in

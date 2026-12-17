@@ -68,6 +68,20 @@ struct Session: Identifiable, Equatable, Codable {
     var unseen: Bool = false
     /// Claude Code hooks report this session's status (so nothing else should guess it).
     var hooked: Bool = false
+    /// Set when the user pinned the session. (Optional, so lists saved before pinning existed still load.)
+    var pinnedFlag: Bool?
+
+    /// Pinned sessions are listed first, in a group of their own, and stay until unpinned.
+    var pinned: Bool {
+        get { pinnedFlag ?? false }
+        set { pinnedFlag = newValue ? true : nil }
+    }
+
+    /// Pinned sessions come first, with no header of their own: this only names them as one run of rows.
+    static let pinnedSection = "\u{1}pinned"
+
+    /// The run of rows the list shows the session in: its group, or the pinned rows at the top.
+    var section: String { pinned ? Session.pinnedSection : groupLabel }
 
     var project: String { (cwd as NSString).lastPathComponent }
 
@@ -169,6 +183,10 @@ struct SessionGroup: Identifiable {
     let label: String
     let sessions: [Session]
     var id: String { label }
+
+    var waiting: Int { sessions.filter { $0.status == .waiting }.count }
+    var thinking: Int { sessions.filter { $0.status == .thinking }.count }
+    var unseen: Int { sessions.filter(\.unseen).count }
 }
 
 final class SessionStore: ObservableObject {
@@ -189,7 +207,29 @@ final class SessionStore: ObservableObject {
     @Published var query = "" {
         didSet { onChange?() }
     }
+    /// Groups the user folded away (by their label). A folded group shows only its header.
+    @Published var folded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "foldedGroups") ?? []) {
+        didSet {
+            UserDefaults.standard.set(Array(folded).sorted(), forKey: "foldedGroups")
+            onChange?()
+        }
+    }
+
+    func toggleFold(_ label: String) {
+        if folded.contains(label) { folded.remove(label) } else { folded.insert(label) }
+    }
+
+    /// Searching looks inside folded groups too. The pinned rows can't be folded.
+    func isFolded(_ label: String) -> Bool {
+        query.isEmpty && label != Session.pinnedSection && folded.contains(label)
+    }
+
+    var pinnedCount: Int { sessions.filter(\.pinned).count }
     var onChange: (() -> Void)?
+    /// Sessions a browser tab or the desktop app's window has reported on since Juggle started. Those two
+    /// repeat where a session stands; a hook event says something happened. So their first report is only
+    /// catching up (the session may have finished hours ago) and is not announced; a later change is.
+    private var heardFrom: Set<String> = []
     /// Called when a session stops working: it finished, hit an error, or needs the user.
     var onNotice: ((Session, String) -> Void)?
 
@@ -252,23 +292,25 @@ final class SessionStore: ObservableObject {
         var result: [SessionGroup] = []
         var current: [Session] = []
         for s in shown {
-            if let first = current.first, first.groupLabel != s.groupLabel {
-                result.append(SessionGroup(label: first.groupLabel, sessions: current))
+            if let first = current.first, first.section != s.section {
+                result.append(SessionGroup(label: first.section, sessions: current))
                 current = []
             }
             current.append(s)
         }
-        if let first = current.first { result.append(SessionGroup(label: first.groupLabel, sessions: current)) }
+        if let first = current.first { result.append(SessionGroup(label: first.section, sessions: current)) }
         return result
     }
 
-    /// How many sessions each group has, whatever is typed in the search box.
+    /// How many rows each group shows (none when folded), whatever is typed in the search box.
+    /// The pinned rows are not a group: see `pinnedCount`.
     var groupSizes: [Int] {
         var sizes: [Int] = []
         var last: String?
-        for s in sessions {
-            if s.groupLabel == last { sizes[sizes.count - 1] += 1 } else { sizes.append(1) }
-            last = s.groupLabel
+        for s in sessions where !s.pinned {
+            let rows = folded.contains(s.section) ? 0 : 1
+            if s.section == last { sizes[sizes.count - 1] += rows } else { sizes.append(rows) }
+            last = s.section
         }
         return sizes
     }
@@ -412,7 +454,8 @@ final class SessionStore: ObservableObject {
 
         if let index { list[index] = s } else { list.append(s) }
         sessions = Self.sorted(list)
-        if stopped { onNotice?(s, s.status.label) }
+        if stopped, hooked || heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
+        if !hooked { heardFrom.insert(s.id) }
     }
 
     /// What a hook event says about where its session runs. A session first listed from disk has none of it
@@ -463,6 +506,7 @@ final class SessionStore: ObservableObject {
     /// Sections in a steady order (kind, then account); inside one: needs you, running, then newest first.
     private static func sorted(_ list: [Session]) -> [Session] {
         list.sorted { a, b in
+            if a.pinned != b.pinned { return a.pinned }
             if a.kind != b.kind { return a.kind.rawValue < b.kind.rawValue }
             if a.account != b.account { return a.account.lowercased() < b.account.lowercased() }
             if a.groupName != b.groupName { return a.groupName < b.groupName }
@@ -550,7 +594,15 @@ final class SessionStore: ObservableObject {
     /// Removes a row. It comes back only if the session has new activity.
     func remove(_ id: String) { dismiss { $0.id == id } }
 
-    func clearDone() { dismiss { $0.status == .done } }
+    func togglePin(_ id: String) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        var list = sessions
+        list[i].pinned.toggle()
+        sessions = Self.sorted(list)
+    }
+
+    /// Pinned sessions are kept: pinning says "I want this one around".
+    func clearDone() { dismiss { $0.status == .done && !$0.pinned } }
 
     private func dismiss(where shouldRemove: (Session) -> Bool) {
         let now = Date()
@@ -598,7 +650,8 @@ final class SessionStore: ObservableObject {
                 list[i] = s
                 let result = Self.sorted(list)
                 if result != sessions { sessions = result }
-                if stopped { onNotice?(s, s.status.label) }
+                if stopped, heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
+                heardFrom.insert(s.id)
                 return
             }
         }
@@ -632,7 +685,7 @@ final class SessionStore: ObservableObject {
     /// Every 30 seconds: drop what's older than 24 hours, and settle web chats that stopped reporting.
     private func tidy() {
         let now = Date()
-        var list = sessions.filter { now.timeIntervalSince($0.lastUpdate) < Self.window }
+        var list = sessions.filter { $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window }
         // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
         // the chat isn't running any more as far as we can tell.
         for i in list.indices where list[i].kind == .web && list[i].status != .done
@@ -671,7 +724,7 @@ final class SessionStore: ObservableObject {
         let now = Date()
         dismissed = saved.dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
         var list = saved.sessions.filter {
-            now.timeIntervalSince($0.lastUpdate) < Self.window && !$0.id.hasPrefix("chrome-")
+            ($0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window) && !$0.id.hasPrefix("chrome-")
         }
         // We can't know what kept running while Juggle was closed; a running session says so with its next step.
         for i in list.indices where list[i].status == .thinking {
@@ -748,7 +801,8 @@ final class SessionStore: ObservableObject {
         if let pid = livePID(of: s) {
             if let app = owningApp(of: pid) {
                 remember(terminal: app.bundleIdentifier)
-                app.activate(options: [.activateAllWindows])
+                // Its own tab, where the terminal lets us pick one; else the terminal as it is.
+                if !focusTerminalTab(of: pid, in: app) { app.activate(options: [.activateAllWindows]) }
             }
             return
         }
@@ -856,6 +910,68 @@ final class SessionStore: ObservableObject {
         let home = NSHomeDirectory()
         return ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// The terminal device a process is attached to, e.g. "/dev/ttys012".
+    private func terminalDevice(of pid: pid_t) -> String? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0,
+              let name = devname(info.kp_eproc.e_tdev, S_IFCHR) else { return nil }
+        let device = String(cString: name)
+        return device.hasPrefix("tty") ? "/dev/\(device)" : nil
+    }
+
+    /// Selects the tab (and window) of iTerm or Terminal in which this process runs, found by its terminal
+    /// device. The first time, macOS asks to let Juggle control that terminal.
+    private func focusTerminalTab(of pid: pid_t, in app: NSRunningApplication) -> Bool {
+        guard let tty = terminalDevice(of: pid),
+              tty.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "/") }) else { return false }
+        let script: String
+        switch app.bundleIdentifier {
+        case "com.googlecode.iterm2":
+            script = """
+            tell application id "com.googlecode.iterm2"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if (tty of s) is "\(tty)" then
+                                select w
+                                tell t to select
+                                tell s to select
+                                activate
+                                return "ok"
+                            end if
+                        end repeat
+                    end repeat
+                end repeat
+            end tell
+            return "missing"
+            """
+        case "com.apple.Terminal":
+            script = """
+            tell application id "com.apple.Terminal"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if (tty of t) is "\(tty)" then
+                            set selected tab of w to t
+                            set index of w to 1
+                            activate
+                            return "ok"
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            return "missing"
+            """
+        default:
+            return false
+        }
+        var error: NSDictionary?
+        let result = NSAppleScript(source: script)?.executeAndReturnError(&error)
+        if let error { NSLog("Juggle: terminal tab lookup failed: \(error)") }
+        return result?.stringValue == "ok"
     }
 
     /// The app whose window the process runs in: the first regular app among its parents.

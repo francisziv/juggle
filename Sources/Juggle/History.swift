@@ -237,6 +237,17 @@ final class HistoryScanner {
 
         var book = AccountBook()
         for (dir, account) in dirAccount { book.byConfigDir[dir] = name(account.accountID, account.orgID) ?? "" }
+        // Two config folders signed in to the same account are still two places to the user (one per
+        // `claude-…` command): their groups are told apart by the folder's name.
+        var perFolder: [String: String] = [:]
+        for (_, dirs) in Dictionary(grouping: book.byConfigDir.filter { !$0.value.isEmpty }, by: \.value) where dirs.count > 1 {
+            for (dir, account) in dirs {
+                var folder = (dir as NSString).lastPathComponent
+                if folder.hasPrefix(".") { folder.removeFirst() }
+                perFolder[dir] = "\(account) · \(folder)"
+            }
+        }
+        for (dir, label) in perFolder { book.byConfigDir[dir] = label }
         for dataDir in Self.desktopDataDirs() {
             let ids = dataDirAccount[dataDir]
             // An account we can't name is told apart by its folder ("Claude", "Claude-Second").
@@ -247,7 +258,8 @@ final class HistoryScanner {
             if hidden.contains(raw.session.id) { return nil }
             var s = raw.session
             s.busy = busy.contains(s.id)
-            s.account = name(raw.accountID, raw.orgID)
+            s.account = (s.dataDir.isEmpty ? perFolder[s.configDir] : nil)
+                ?? name(raw.accountID, raw.orgID)
                 ?? (s.dataDir.isEmpty ? nil : book.byDataDir[s.dataDir])
                 ?? book.byConfigDir[s.configDir]
                 ?? ""
