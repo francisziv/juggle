@@ -77,4 +77,16 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 - claude.ai: the Claude in Chrome side panel isn't covered. A chat that isn't open in a tab is opened in Chrome's last used profile, which may be signed in to another account.
 - A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab or desktop app window in front. For sessions in a terminal or an editor, Juggle can't tell that you were already looking.
 
+## Sponsors
+
+Juggle is supported by:
+
+<p>
+  <a href="https://www.altahq.com"><picture><source media="(prefers-color-scheme: dark)" srcset="Resources/sponsors/alta-white.svg"><img src="Resources/sponsors/alta.svg" alt="Alta" height="32" align="middle"></picture></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://blocks.diy"><picture><source media="(prefers-color-scheme: dark)" srcset="Resources/sponsors/blocks-white.svg"><img src="Resources/sponsors/blocks.svg" alt="Blocks" height="44" align="middle"></picture></a>
+</p>
+
+## License
+
 MIT license.
