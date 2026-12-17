@@ -147,6 +147,10 @@ final class PanelController: ObservableObject {
     private var pointerPoll: Timer?
     /// Height of the scrolling part of the list.
     @Published private(set) var scrollHeight: CGFloat = Metrics.row
+    /// The list hangs from its window's bottom edge (it is above the round button), else from its top.
+    @Published private(set) var listFromBottom = false
+    /// A smaller window for a list that is shrinking, put in place once it has (see `place`).
+    private var shrink: (frame: NSRect, work: DispatchWorkItem)?
     private var dragging = false
     /// The list stays open for as long as the widget shows. Otherwise it opens under the mouse only.
     @Published var keepListOpen = UserDefaults.standard.bool(forKey: "keepListOpen") {
@@ -564,8 +568,8 @@ final class PanelController: ObservableObject {
         let room = (visible.height - 2 * inset).rounded(.down)
         let (scroll, rest, card) = fitList(room: min(Metrics.maxListHeight, room))
         let height = rest + scroll
-        if scroll != scrollHeight { scrollHeight = scroll }
         if card != waitingCard { waitingCard = card }
+        if listFromBottom { listFromBottom = false }
         let right = xFraction > 0.5
         if right != alignRight { alignRight = right }
         // It hangs from its top edge and grows and shrinks at the bottom, so that a session coming or
@@ -580,8 +584,7 @@ final class PanelController: ObservableObject {
         // The strip: the part of the list that holds the icons.
         circleRect = NSRect(x: right ? listRect.maxX - Metrics.strip : listRect.minX,
                             y: listRect.minY, width: Metrics.strip, height: height)
-        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
-        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
+        place(list: listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom), scroll: scroll)
         if toastPanel.isVisible { layoutToasts(count: toast.items.count) }
     }
 
@@ -751,6 +754,7 @@ final class PanelController: ObservableObject {
         guard expanded || listDragStart != nil else { return }
         if listDragStart == nil {
             hideToast()
+            finishShrink()
             dragging = true
             listDragStart = (mouse, panel.frame.origin, listPanel.frame.origin, circleRect.origin)
         }
@@ -774,6 +778,7 @@ final class PanelController: ObservableObject {
         if !dragging {
             setExpanded(false, animated: false)
             hideToast()
+            finishShrink()
             dragOffset = CGPoint(x: mouse.x - circleRect.minX, y: mouse.y - circleRect.minY)
             dragging = true
         }
@@ -843,7 +848,7 @@ final class PanelController: ObservableObject {
         let (scroll, rest, card) = fitList(room: min(Metrics.maxListHeight, above ? spaceAbove : spaceBelow))
         let height = rest + scroll
         if card != waitingCard { waitingCard = card }
-        if scroll != scrollHeight { scrollHeight = scroll }
+        if above != listFromBottom { listFromBottom = above }
 
         let x = right ? circleRect.maxX - Metrics.listWidth : circleRect.minX
         listRect = NSRect(
@@ -853,8 +858,49 @@ final class PanelController: ObservableObject {
             height: height
         )
         // The window is larger than the list by the room its shadow needs.
-        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
-        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
+        place(list: listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom), scroll: scroll)
+    }
+
+    /// A drag moves the window from where it is: a shrink still to come is done now, not after it.
+    private func finishShrink() {
+        guard let pending = shrink else { return }
+        pending.work.cancel()
+        shrink = nil
+        listPanel.setFrame(pending.frame, display: true)
+    }
+
+    /// Gives the list its window `frame` and its sessions' part its height. When a session comes or goes,
+    /// the list grows or shrinks with the same motion as its rows: a list that grows gets its larger
+    /// window first and grows into it; one that shrinks keeps its window until it has, so that its last
+    /// rows and its bottom edge are never cut off ahead of the rows moving up.
+    private func place(list frame: NSRect, scroll: CGFloat) {
+        let animate = listPanel.isVisible && !dragging && !Self.reduceMotion
+        if let pending = shrink, pending.frame == frame {
+            // (Already on its way.)
+        } else {
+            if let pending = shrink { pending.work.cancel() }
+            shrink = nil
+            let old = listPanel.frame
+            let sameEdge = listFromBottom ? abs(old.minY - frame.minY) < 0.5 : abs(old.maxY - frame.maxY) < 0.5
+            if animate, frame.height < old.height, old.minX == frame.minX, old.width == frame.width, sameEdge {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.shrink = nil
+                    self.listPanel.setFrame(frame, display: true)
+                }
+                shrink = (frame, work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+            } else if old != frame {
+                // The window's new size is laid out before the list starts to grow, so the growing
+                // is all the animation moves (with both in one update the whole list would slide
+                // from the window's middle).
+                listPanel.setFrame(frame, display: true)
+                listPanel.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+        if scroll != scrollHeight {
+            if animate { withAnimation(Self.stripMotion) { scrollHeight = scroll } } else { scrollHeight = scroll }
+        }
     }
 
     // MARK: - Pop-ups

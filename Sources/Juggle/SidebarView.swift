@@ -177,7 +177,33 @@ struct ListWindowView: View {
             if controller.listMounted { SessionList(store: store, controller: controller) }
         }
         .padding(Metrics.shadowRoom)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // The list keeps to the side of its window it hangs from, so that while the window is still
+        // the size of a list that has just shrunk, the list shrinks towards that side.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: controller.listFromBottom ? .bottom : .top)
+    }
+}
+
+/// Which row the pointer is on.
+final class RowHover: ObservableObject {
+    static let shared = RowHover()
+    @Published var id: String?
+}
+
+/// A row coming or going opens or closes from its top, at the pace the rows under it move: the row
+/// below is never over it, as it would be over a row that only faded where it was.
+private struct Collapse: ViewModifier {
+    let shown: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .mask { Rectangle().scaleEffect(x: 1, y: shown, anchor: .top) }
+            .opacity(shown)
+    }
+}
+
+extension AnyTransition {
+    static var collapse: AnyTransition {
+        .modifier(active: Collapse(shown: 0), identity: Collapse(shown: 1))
     }
 }
 
@@ -373,7 +399,7 @@ struct SessionList: View {
                                            onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
                                 .equatable()
-                                .transition(.opacity)
+                                .transition(.collapse)
                                 .contextMenu {
                                     Button(session.pinned ? "Unpin" : "Pin to Top") { store.togglePin(session.id) }
                                     Button("Remove from List") { store.remove(session.id) }
@@ -1028,7 +1054,12 @@ struct SessionRow: View, Equatable {
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
-    @State private var hovering = false
+    /// The pointer is on this row, as far as this row knows; see `hovering`.
+    @State private var pointerIn = false
+    @ObservedObject private var hover = RowHover.shared
+    /// Under the pointer. Only one row at a time: when rows move under a pointer that holds still, the
+    /// row it has left may not hear so until the pointer moves, and would keep its buttons until then.
+    private var hovering: Bool { pointerIn && hover.id == session.id }
     @State private var hoveringClose = false
     @State private var hoveringPin = false
 
@@ -1136,7 +1167,10 @@ struct SessionRow: View, Equatable {
         // The plate and the buttons come at once under the mouse, and leave gently after it.
         .animation(hovering ? nil : .easeOut(duration: 0.15), value: hovering)
         .animation(.easeOut(duration: 0.2), value: session.status)
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            pointerIn = inside
+            if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
+        }
         .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
     }
 
