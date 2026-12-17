@@ -25,7 +25,7 @@ cd ~/juggle && bash install.sh
 
 This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` (existing settings are kept, a `.bak` backup is made) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
-Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (they can drag it up, down or to the left edge, and switch it to a round button from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
+Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it grows it into the full list; they can drag the open list by its header up, down or to the left edge, and switch to a round button from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want
 
@@ -81,7 +81,7 @@ osascript -e 'tell application "System Events" to make login item at end with pr
 
 ## 6. Finish
 
-Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the list, click an icon to go to that session, drag the strip to move it), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
+Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to grow it into the list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
 
 ## Updating and removing
 

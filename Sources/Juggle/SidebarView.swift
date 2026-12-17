@@ -57,9 +57,8 @@ struct WidgetView: View {
     }
 }
 
-/// The side strip: Juggle's mark and one icon per session, always in view at the screen's edge.
-/// Hover it to open the list beside it; click an icon to go straight to that session; drag it up or
-/// down, or across to the other edge.
+/// The side strip: the list at its smallest. Juggle's mark and one icon per session, always in view at
+/// the screen's edge; under the mouse it grows into the whole list.
 struct SideStrip: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
@@ -82,9 +81,6 @@ struct SideStrip: View {
                                 .offset(x: 2, y: -2)
                         }
                     }
-                    .contentShape(Circle())
-                    .onTapGesture { controller.open(session) }
-                    .help(session.title)
             }
             if strip.hidden > 0 {
                 Text("+\(strip.hidden)")
@@ -301,6 +297,13 @@ struct SessionList: View {
         .padding(.horizontal, Metrics.margin)
         .padding(.top, Metrics.margin)
         .frame(height: Metrics.header, alignment: .top)
+        // In strip mode the list covers the strip, so the list's header is the handle to move both by.
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { _ in controller.listDragChanged() }
+                .onEnded { _ in controller.listDragEnded() }
+        )
     }
 }
 

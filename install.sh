@@ -70,8 +70,8 @@ if ! pgrep -x Juggle >/dev/null 2>&1; then
 fi
 
 echo
-echo "Done. Juggle is the strip of icons on the right edge of your screen: drag it up, down or across."
-echo "Hover it to see your Claude sessions of the last 24 hours."
+echo "Done. Juggle is the strip of icons on the right edge of your screen."
+echo "Hover it to see your Claude sessions of the last 24 hours; drag the open list by its header to move it."
 if [ "$(defaults read "$BUNDLE_ID" watchDesktop 2>/dev/null)" = "1" ]; then
   echo "Claude desktop app: System Settings opened on Accessibility. Turn on the 'Juggle' switch."
 fi
