@@ -162,6 +162,11 @@ struct Session: Identifiable, Equatable, Codable {
         return entrypoint.isEmpty && termProgram.isEmpty
     }
 
+    /// Whether its tab can be in a window of this app. (Until its first hook event, the editor isn't known.)
+    func runs(inEditor bundle: String) -> Bool {
+        appBundle.isEmpty ? ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"].contains(bundle) : appBundle == bundle
+    }
+
     /// URL scheme the editor registers: cursor:// or vscode://
     var editorScheme: String { sourceLabel == "VS Code" ? "vscode" : "cursor" }
 
@@ -314,6 +319,7 @@ final class SessionStore: ObservableObject {
     private var desktopWatcher: DesktopWatcher?
     private var chatGPTWatcher: ChatGPTWatcher?
     private var doneWatcher: DoneWatcher?
+    private var editorWatcher: EditorWatcher?
 
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
     @Published private(set) var desktopNeedsPermission = false {
@@ -326,6 +332,7 @@ final class SessionStore: ObservableObject {
             UserDefaults.standard.set(watchDesktop, forKey: "watchDesktop")
             desktopWatcher?.setEnabled(watchDesktop)
             doneWatcher?.setEnabled(watchDesktop)
+            editorWatcher?.setEnabled(watchDesktop)
         }
     }
 
@@ -354,6 +361,8 @@ final class SessionStore: ObservableObject {
         if watchDesktop { desktopWatcher?.setEnabled(true) }
         doneWatcher = DoneWatcher { [weak self] in self?.applyDone($0) }
         doneWatcher?.setEnabled(watchDesktop)
+        editorWatcher = EditorWatcher(store: self)
+        editorWatcher?.setEnabled(watchDesktop)
         chatGPTWatcher = ChatGPTWatcher(maxAge: Self.window) { [weak self] in self?.applyChatGPT($0) }
         chatGPTWatcher?.start()
     }
@@ -965,6 +974,19 @@ final class SessionStore: ObservableObject {
             if let i = list.firstIndex(where: { $0.desktopKey == twin.id && $0.id != twin.id }) { list[i].pinned = true }
         }
         list.removeAll { windows.contains($0.id) }
+    }
+
+    /// An editor's window with this title is in front: the session whose tab it shows has been seen.
+    func sawEditorWindow(title: String, bundle: String) {
+        let here = sessions.filter { $0.isEditorTab && $0.runs(inEditor: bundle) }
+        guard let shown = EditorWatcher.session(shownIn: title, among: here), shown.unseen,
+              let i = sessions.firstIndex(where: { $0.id == shown.id }) else { return }
+        sessions[i].unseen = false
+    }
+
+    /// Whether the session the desktop watcher knows by this id still carries its unseen mark.
+    func isUnseen(desktopID id: String) -> Bool {
+        sessions.contains { $0.unseen && ($0.id == id || $0.desktopKey == id) }
     }
 
     /// The desktop app copy that showed these sessions quit: nothing in it is running any more.
