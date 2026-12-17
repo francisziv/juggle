@@ -624,8 +624,6 @@ struct GroupHeader: View {
                     .opacity(bare ? 0 : hovering ? 1 : 0.62)
                     .frame(width: Metrics.symbol)
                 label
-                    .lineLimit(1)
-                    .truncationMode(.middle)
                     // The name first (the chips give way to it), but folded it leaves room for at least one.
                     .frame(maxWidth: folded ? 170 : .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -663,18 +661,24 @@ struct GroupHeader: View {
 
     /// A section label, not a third kind of title: where the sessions run, in small tracked capitals, then
     /// the account in plain case, each a step quieter than a session's second line. So a title (white,
-    /// mixed case), its second line and the label above them read apart at a glance.
-    private var label: Text {
+    /// mixed case), its second line and the label above them read apart at a glance. Short of room, the
+    /// account gives way first and loses its end, as text does everywhere else in the list.
+    private var label: some View {
         let parts = group.label.components(separatedBy: " · ")
-        let source = Text(parts[0].uppercased())
-            .font(.system(size: 10, weight: .semibold))
-            .tracking(0.6)
-            .foregroundColor(Theme.chipText.opacity(hovering ? 0.95 : 0.62))
-        guard parts.count > 1 else { return source }
-        let account = Text("  " + parts.dropFirst().joined(separator: " · "))
-            .font(.system(size: 11, weight: .regular))
-            .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.55))
-        return source + account
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(parts[0].uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
+                .foregroundColor(Theme.chipText.opacity(hovering ? 0.95 : 0.62))
+                .layoutPriority(1)
+            if parts.count > 1 {
+                Text(parts.dropFirst().joined(separator: " · "))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.55))
+            }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
     }
 
     @ViewBuilder private var stripSign: some View {
