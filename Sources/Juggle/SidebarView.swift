@@ -730,7 +730,7 @@ struct SearchBox: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(Theme.secondary)
-                .opacity(bare ? 0.55 : 1) // (closed, it is a sign, not a button: quieter than the sessions)
+                .opacity(bare ? 0.75 : 1) // (closed, it is a sign, not a button: quieter than the sessions)
                 .frame(width: Metrics.symbol)
             TextField("", text: $query)
                 .textFieldStyle(.plain)
@@ -903,8 +903,11 @@ struct SessionRow: View {
     @State private var hoveringClose = false
     @State private var hoveringPin = false
 
-    /// The pin and remove buttons, side by side, and what the row keeps free at its end when they are away.
-    private static let buttons: CGFloat = 48
+    /// The remove and pin buttons, side by side. Their glyphs sit in 24 pt of room each, so the two reach
+    /// `overhang` past the row's text for the last glyph (the pin, there also at rest on a pinned row)
+    /// to end on the list's right margin; `buttons` is what they cover of the text's width.
+    private static let overhang: CGFloat = -7
+    private static let buttons: CGFloat = 48 + overhang
 
     var body: some View {
         let showButtons = hovering && armed
@@ -914,9 +917,9 @@ struct SessionRow: View {
                 StatusDot(status: session.status, size: Metrics.symbol, unseen: session.unseen, failed: session.failed,
                           lifted: hovering && !compact)
                     .id(session.status) // restart the animation when the status changes
-                    // The "unseen" dot rides on the icon, closed and open alike. (Not on one that needs
-                    // you: that already says the most an icon can.)
-                    .modifier(UnseenMark(shown: session.unseen && session.status != .waiting))
+                    // The "unseen" dot rides on the icon, closed and open alike: there are as many dots
+                    // as the count of unseen sessions says.
+                    .modifier(UnseenMark(shown: session.unseen))
                 // Under no group header, the row's own line says where the session lives.
                 SessionText(session: session, origin: loose ? session.originLabel : nil)
                     .help(loose ? session.groupLabel : "")
@@ -937,7 +940,8 @@ struct SessionRow: View {
         }
         .buttonStyle(.plain)
         // One place at the end of the row. At rest: the pin of a pinned session. While the mouse is on
-        // the row: the pin and remove buttons. All end on the list's right margin.
+        // the row: the remove button and, in that same place, the pin button. All end on the list's
+        // right margin.
         .overlay(alignment: .trailing) {
             ZStack(alignment: .trailing) {
                 Image(systemName: "pin.fill")
@@ -946,18 +950,6 @@ struct SessionRow: View {
                     .padding(.trailing, -2) // (the glyph has air on its right: this puts its ink on the margin)
                     .opacity(session.pinned && !showButtons ? 1 : 0)
                 HStack(spacing: 0) {
-                    Button(action: onPin) {
-                        Image(systemName: session.pinned ? "pin.slash" : "pin")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(hoveringPin ? .white : Theme.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hoveringPin = $0 }
-                    .help(session.pinned ? "Unpin" : "Pin to top")
-                    .accessibilityLabel(session.pinned ? "Unpin" : "Pin to top")
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
@@ -970,7 +962,20 @@ struct SessionRow: View {
                     .onHover { hoveringClose = $0 }
                     .help("Remove from list")
                     .accessibilityLabel("Remove from list")
+                    Button(action: onPin) {
+                        Image(systemName: session.pinned ? "pin.slash" : "pin")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(hoveringPin ? .white : Theme.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringPin = $0 }
+                    .help(session.pinned ? "Unpin" : "Pin to top")
+                    .accessibilityLabel(session.pinned ? "Unpin" : "Pin to top")
                 }
+                .padding(.trailing, Self.overhang)
                 .opacity(showButtons ? 1 : 0) // only while the mouse is on the row
                 .allowsHitTesting(showButtons) // (otherwise a click there goes to the session, like the rest of the row)
             }
@@ -1032,14 +1037,17 @@ struct SessionText: View {
         if let origin, !origin.isEmpty { parts.append(origin) }
         if project, !session.project.isEmpty { parts.append(session.project) }
         let rest = Text(parts.joined(separator: " · ")).foregroundColor(Theme.secondary)
-        let word: Text? = extra.map { Text($0).foregroundColor(Theme.chipText) } ?? {
+        let word: Text? = {
+            // (A pop-up brings its own word: what just happened.)
+            let finished = session.failed ? Session.failedLabel : nil
+            guard let label = extra ?? (session.status == .done ? finished : session.status.label) else { return nil }
             switch session.status {
-            case .thinking: return Text(session.status.label).foregroundColor(Theme.claudeText)
-            case .waiting: return Text(session.status.label).foregroundColor(Theme.violetText).fontWeight(.semibold)
-            case .done: return session.failed ? Text(Session.failedLabel).foregroundColor(Theme.chipText) : nil
+            case .thinking: return Text(label).foregroundColor(Theme.claudeText).fontWeight(.medium)
+            case .waiting: return Text(label).foregroundColor(Theme.violetText).fontWeight(.semibold)
+            case .done: return Text(label).foregroundColor(Theme.chipText).fontWeight(.medium)
             }
         }()
-        return (word.map { $0.fontWeight(.medium) + Text(" · ").foregroundColor(Theme.secondary) + rest } ?? rest)
+        return (word.map { $0 + Text(" · ").foregroundColor(Theme.secondary) + rest } ?? rest)
             .font(.system(size: 11))
             .monospacedDigit()
             .lineLimit(1)
@@ -1283,7 +1291,22 @@ struct ToastCard: View {
             StatusDot(status: session.status, size: Metrics.symbol, unseen: true, failed: session.failed)
                 .id(session.status)
             SessionText(session: session, extra: item.text, origin: session.originLabel)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The text has the card's whole width; under the mouse it fades out under the button.
+                .mask(alignment: .trailing) {
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: hovering ? 14 : 0)
+                        Color.clear.frame(width: hovering ? 18 : 0)
+                    }
+                }
+        }
+        .opacity(behind ? 0 : 1)
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25), value: behind)
+        .padding(.horizontal, Metrics.margin)
+        .frame(width: Metrics.toastWidth, height: Metrics.toast)
+        .overlay(alignment: .trailing) {
             Button { model.onClose?(item) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
@@ -1292,13 +1315,12 @@ struct ToastCard: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0)
+            .padding(.trailing, Metrics.margin - 7) // (its glyph ends on the card's margin)
+            .opacity(hovering && !behind ? 1 : 0)
+            .allowsHitTesting(hovering && !behind)
             .help("Dismiss")
+            .accessibilityLabel("Dismiss")
         }
-        .opacity(behind ? 0 : 1)
-        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.25), value: behind)
-        .padding(.horizontal, Metrics.margin)
-        .frame(width: Metrics.toastWidth, height: Metrics.toast)
         .modifier(Surface(shape: RoundedRectangle(cornerRadius: 20, style: .continuous), alert: session.status == .waiting))
         .offset(x: drag)
         .opacity(1 - Double(min(drag / 160, 0.6)))
