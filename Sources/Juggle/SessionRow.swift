@@ -1,0 +1,202 @@
+import AppKit
+import SwiftUI
+
+struct SessionRow: View, Equatable {
+    let session: Session
+    /// Only the icon will show (side strip, closed): no background, and the "unseen" dot on the icon.
+    var compact = false
+    /// Under no group header (pinned, or the list has no groups): the row says where the session lives.
+    var loose = false
+    /// Whether the pin and remove buttons may come up under the mouse (see `rowButtonsArmed`).
+    var armed = true
+    let action: () -> Void
+    let onPin: () -> Void
+    let onClose: () -> Void
+    /// The pointer is on this row, as far as this row knows; see `hovering`.
+    @State private var pointerIn = false
+    @ObservedObject private var hover = RowHover.shared
+    /// Under the pointer. Only one row at a time: when rows move under a pointer that holds still, the
+    /// row it has left may not hear so until the pointer moves, and would keep its buttons until then.
+    private var hovering: Bool { pointerIn && hover.id == session.id }
+    @State private var hoveringClose = false
+    @State private var hoveringPin = false
+
+    /// The remove and pin buttons, side by side with a little air between them (two small targets
+    /// that do different things). Their glyphs sit in 24 pt of room each, so the two reach `overhang`
+    /// past the row's text for the last glyph (the pin, there also at rest on a pinned row) to end on
+    /// the list's right margin; `buttons` is what they cover of the text's width.
+    private static let overhang: CGFloat = -7
+    private static let buttonGap: CGFloat = 4
+    private static let buttons: CGFloat = 48 + buttonGap + overhang
+
+    /// A row is drawn again only when what it shows changed (the list around it changes often: a
+    /// working session reports many times a minute). The actions only ever act on `session`.
+    static func == (a: SessionRow, b: SessionRow) -> Bool {
+        a.session == b.session && a.compact == b.compact && a.loose == b.loose && a.armed == b.armed
+    }
+
+    var body: some View {
+        let showButtons = hovering && armed
+        let restMark: CGFloat = session.pinned ? 14 : 0
+        Button(action: action) {
+            HStack(spacing: Metrics.symbolGap) {
+                StatusDot(status: session.status, size: Metrics.symbol, unseen: session.unseen, failed: session.failed,
+                          lifted: hovering && !compact, openAI: session.isOpenAI)
+                    .id(session.status) // restart the animation when the status changes
+                    // A new state comes in over the old one instead of replacing it in one frame.
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    // The "unseen" dot rides on the icon, closed and open alike: there are as many dots
+                    // as the count of unseen sessions says. (A session that needs you says so already.)
+                    .modifier(UnseenMark(shown: session.marked))
+                // Under no group header, the row's own line says where the session lives.
+                SessionText(session: session, origin: loose ? session.originLabel : nil)
+                    .help(loose ? session.groupLabel : "")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .besideIcons()
+                    // The text has the row's whole width; while the buttons are up, it fades out under them.
+                    .mask(alignment: .trailing) {
+                        HStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: showButtons ? 16 : 0)
+                            Color.clear.frame(width: showButtons ? Self.buttons - restMark : 0)
+                        }
+                    }
+            }
+            .padding(.trailing, restMark)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // (Closed to a strip its words are out of sight, not out of reach: the row still says them.)
+        .accessibilityLabel("\(session.shownTitle), \(session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
+        // One place at the end of the row. At rest: the pin of a pinned session. While the mouse is on
+        // the row: the remove button and, in that same place, the pin button. All end on the list's
+        // right margin.
+        .overlay(alignment: .trailing) {
+            ZStack(alignment: .trailing) {
+                // (In the very place, and at the size, of the pin button that replaces it under the mouse.)
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .ink(.quiet)
+                    .frame(width: 24, height: 24)
+                    .padding(.trailing, Self.overhang)
+                    .opacity(session.pinned && !showButtons ? 1 : 0)
+                HStack(spacing: Self.buttonGap) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(hoveringClose ? .white : Ink.quiet.colour)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.white.opacity(hoveringClose ? 0.14 : 0)))
+                            .contentShape(Circle().inset(by: 2))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringClose = $0 }
+                    .help("Remove from list")
+                    .accessibilityLabel("Remove from list")
+                    Button(action: onPin) {
+                        Image(systemName: session.pinned ? "pin.slash" : "pin")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(hoveringPin ? .white : Ink.quiet.colour)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.white.opacity(hoveringPin ? 0.14 : 0)))
+                            .contentShape(Circle().inset(by: 2))
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveringPin = $0 }
+                    .help(session.pinned ? "Unpin" : "Pin to top")
+                    .accessibilityLabel(session.pinned ? "Unpin" : "Pin to top")
+                }
+                .padding(.trailing, Self.overhang)
+                .opacity(showButtons ? 1 : 0) // only while the mouse is on the row
+                .allowsHitTesting(showButtons) // (otherwise a click there goes to the session, like the rest of the row)
+            }
+        }
+        .padding(.horizontal, Metrics.inner)
+        .frame(height: Metrics.row)
+        // A session that needs you has its plate in the closed strip too: a tile behind its icon, which
+        // widens to the whole row as the list opens. It is how the strip says "this one needs you".
+        .background(alignment: .leading) {
+            plate
+                .frame(maxWidth: compact ? Metrics.row : .infinity)
+                .opacity(compact && session.status != .waiting ? 0 : 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous))
+        // The plate and the buttons come at once under the mouse, and leave gently after it.
+        .animation(hovering ? nil : .easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.2), value: session.status)
+        .onHover { inside in
+            pointerIn = inside
+            if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
+        }
+        .pointer(.pointingHand, menu: true)
+        .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
+    }
+
+    @ViewBuilder private var plate: some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous)
+        if session.status == .waiting {
+            let lit = hovering || compact
+            shape.fill(LinearGradient(
+                colors: [Theme.violet.opacity(lit ? 0.30 : 0.20), Theme.violet.opacity(lit ? 0.14 : 0.07)],
+                startPoint: .leading, endPoint: .trailing
+            ))
+        } else {
+            shape.fill(Theme.raised).opacity(hovering ? 1 : 0)
+        }
+    }
+}
+
+/// A session's title, and under it its status, how long ago, and its project folder.
+struct SessionText: View {
+    let session: Session
+    var extra: String?
+    /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
+    var origin: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // A finished session you have seen steps back; anything live or new is in full white.
+            let settled = session.status == .done && !session.unseen
+            Text(session.shownTitle)
+                .font(.system(size: 13, weight: settled ? .medium : .semibold))
+                .foregroundColor(settled ? Theme.settled : .white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                // Where it lives comes before the project, which is left out when both do not fit.
+                ViewThatFits(in: .horizontal) {
+                    line(at: ctx.date, project: true)
+                    line(at: ctx.date, project: origin?.isEmpty ?? true)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(session.shownTitle), \(extra ?? session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
+    }
+
+    /// The second line: what state it is in (in that state's colour; a finished session's icon says it
+    /// already), since when, and where it lives.
+    private func line(at date: Date, project: Bool) -> some View {
+        var parts = [session.elapsed(at: date)]
+        if let origin, !origin.isEmpty { parts.append(origin) }
+        if project, !session.project.isEmpty { parts.append(session.project) }
+        let grey = Ink.quiet.colour
+        let rest = Text(parts.joined(separator: " · ")).foregroundColor(grey)
+        let word: Text? = {
+            // (A pop-up brings its own word: what just happened.)
+            let finished = session.failed ? Session.failedLabel : nil
+            guard let label = extra ?? (session.status == .done ? finished : session.status.label) else { return nil }
+            switch session.status {
+            case .thinking: return Text(label).foregroundColor(Ink.working.colour).fontWeight(.medium)
+            case .waiting: return Text(label).foregroundColor(Ink.needsYou.colour).fontWeight(.semibold)
+            case .done: return Text(label).foregroundColor(Theme.chipText).fontWeight(.medium)
+            }
+        }()
+        return (word.map { $0 + Text(" · ").foregroundColor(grey) + rest } ?? rest)
+            .font(.system(size: 11))
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+}
