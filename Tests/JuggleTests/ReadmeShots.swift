@@ -92,7 +92,7 @@ final class ReadmeShots: XCTestCase {
             VStack(alignment: .leading, spacing: 18) {
                 Image(nsImage: icon).resizable().frame(width: 132, height: 132).offset(x: -14)
                 Text("Juggle").font(.system(size: 88, weight: .bold)).foregroundColor(.white)
-                Text("Every Claude session you have open,\nin one strip at the edge of your screen.")
+                Text("Every Claude session you have open,\nin one widget on your Mac.")
                     .font(.system(size: 30, weight: .medium)).foregroundColor(Theme.chipText).lineSpacing(4)
                 Text("Claude Code · Claude app · claude.ai · ChatGPT · Codex")
                     .font(.system(size: 20, weight: .medium)).foregroundColor(Theme.secondary)
@@ -133,6 +133,25 @@ final class ReadmeShots: XCTestCase {
         try writeGIF(frames, delays: delays, "strip-opens.gif")
     }
 
+    /// Widget mode: the round button, put anywhere, with the list open above it.
+    @MainActor func testWidget() throws {
+        let size = CGSize(width: 560, height: Self.listHeight + Metrics.gap + Metrics.circle + 72)
+        let d = Metrics.circle
+        let button = CGRect(x: size.width - 64 - d, y: size.height - 32 - d, width: d, height: d)
+        let list = CGRect(x: button.maxX - Metrics.listWidth, y: button.minY - Metrics.gap - Self.listHeight,
+                          width: Metrics.listWidth, height: Self.listHeight)
+        let view = ZStack(alignment: .topLeading) {
+            Desktop(size: size, plain: true)
+            Glass(backdrop: Desktop(size: size, plain: true), frame: list, width: Metrics.listWidth)
+            DemoList(closed: false).offset(x: list.minX, y: list.minY)
+            Glass(backdrop: Desktop(size: size, plain: true), frame: button, width: d, radius: d / 2)
+            DemoButton().offset(x: button.minX, y: button.minY)
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .clipped()
+        try write(view, "widget.jpg")
+    }
+
     /// Closed to a strip, a session that needs you says so beside its icon.
     @MainActor func testNotice() throws {
         let size = CGSize(width: 500, height: 280)
@@ -151,6 +170,23 @@ final class ReadmeShots: XCTestCase {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
         try write(view, "notice.jpg")
+    }
+
+    /// The README's logo: the app's icon with three balls juggled round its knot, one seamless loop.
+    /// Two copies, on GitHub's light and dark page colours (a GIF's edges can't blend with the page).
+    @MainActor func testLogo() throws {
+        let loop = 8.0, fps = 24.0
+        // Laps per loop, so every ball is back where it started when the loop begins again; the balls
+        // overtake one another (different laps), as they do in the app (different paces).
+        let laps = [2.0, 1.0, 3.0]
+        for (name, page) in [("logo-light.gif", Color.white), ("logo-dark.gif", Color(hex: 0x0D1117))] {
+            var frames: [CGImage] = []
+            for i in 0..<Int(loop * fps) {
+                let t = Double(i) / fps
+                frames.append(try image(LogoFrame(time: t, pace: { laps[$0] * 2 * .pi / loop }, page: page), scale: 2))
+            }
+            try writeGIF(frames, delays: Array(repeating: 1 / fps, count: frames.count), name)
+        }
     }
 
     /// Every status symbol, with what it means.
@@ -286,9 +322,10 @@ private struct Glass<Backdrop: View>: View {
     let backdrop: Backdrop
     let frame: CGRect
     let width: CGFloat
+    var radius: CGFloat = 22
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(Color.black.opacity(0.34))
                 .frame(width: width, height: frame.height)
@@ -397,5 +434,48 @@ private struct Editor: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 30, x: 0, y: 18)
+    }
+}
+
+/// The app's icon, drawn: a dark rounded square with Juggle's mark, here with three balls in the air.
+private struct LogoFrame: View {
+    let time: Double
+    let pace: (Int) -> Double
+    let page: Color
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        ZStack {
+            page
+            shape.fill(LinearGradient(colors: [Color(hex: 0x2B2541), Color(hex: 0x17142A)], startPoint: .top, endPoint: .bottom))
+                .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                .frame(width: 112, height: 112)
+                .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 3)
+            Canvas { context, size in
+                JuggleMark.draw(in: &context, size: size, working: 3, time: time, pace: pace)
+            }
+            .frame(width: 96, height: 96)
+        }
+        .frame(width: 128, height: 128)
+    }
+}
+
+/// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session in a ring
+/// of its two colours, and the count of sessions that changed unseen on its rim.
+private struct DemoButton: View {
+    var body: some View {
+        let sessions = ReadmeShots.sessions
+        let mark: CGFloat = 42
+        ZStack {
+            Circle()
+                .strokeBorder(LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
+                              lineWidth: JuggleMark.lineWidth(for: mark))
+                .opacity(0.42)
+            JuggleMark(working: sessions.filter { $0.status == .thinking }.count).frame(width: mark, height: mark)
+        }
+        .frame(width: Metrics.circle, height: Metrics.circle)
+        .overlay(alignment: .topTrailing) {
+            CountBadge(count: sessions.filter(\.marked).count).offset(x: 6, y: -6)
+        }
     }
 }

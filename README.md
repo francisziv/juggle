@@ -1,13 +1,17 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="112" alt="Juggle's icon: a three-loop knot in violet and orange">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.gif">
+  <img src="docs/images/logo-light.gif" width="128" alt="Juggle's icon: a three-loop knot in violet and orange, with three balls juggled round it">
+</picture>
 
 # Juggle
 
-**Every Claude session you have open, in one strip at the edge of your screen.**
+**Every Claude session you have open, in one widget on your Mac.**
 
 Claude Code in any terminal or editor, the Claude desktop app and claude.ai, plus ChatGPT and Codex:<br>
-see which one needs you, which is working and which is done, and go to it in one click.
+see which one needs you, which is working and which is done, and go to it in one click.<br>
+Keep it as a slim strip at the edge of your screen, or as a round button you put anywhere.
 
 [![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-1f1a33?logo=apple&logoColor=white)](#install)
 [![MIT license](https://img.shields.io/github/license/francisziv/juggle?color=7c5cff)](LICENSE)
@@ -31,7 +35,7 @@ You start Claude in a terminal, ask the desktop app something, leave a claude.ai
 - **It tells you when one needs you.** A violet question mark the moment Claude asks for approval or a choice, and a short notice beside the strip if the list is closed.
 - **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs and still has them. Close, archive or delete it and it goes.
 - **One click goes back.** To its tab in iTerm or Terminal, its editor, its desktop app window (in the copy signed in to the right account) or its claude.ai tab. A terminal session you closed is continued with `claude --resume`.
-- **It stays out of the way.** Closed, it is a strip of icons as wide as one icon, at either edge of the screen, or a single round button. Hover and the list slides out; every icon stays in its row.
+- **Two ways to keep it, both out of the way.** A strip one icon wide at either edge of the screen, where hovering slides the list out with every icon kept in its row. Or a round widget you drag anywhere, juggling one ball for each session at work, with a count of what changed since you looked; hover it and the list opens beside it.
 - **Nothing leaves your Mac.** No account, no server, no analytics: the app makes no connections of its own and listens only on `127.0.0.1`. [What it reads](#privacy).
 
 Juggle never types into your sessions or answers for you: it watches, and takes you there. It is free, MIT-licensed and for macOS only.
@@ -62,14 +66,20 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 <tr>
 <td width="50%" valign="top">
 <img src="docs/images/strip-opens.gif" alt="The closed strip of icons at the screen's edge slides open into the full list; each icon stays in its row">
-<p><b>Closed, a strip; hovered, the list.</b> The icons are the list's own, so the session you were looking at is still where your eye is. Drag the open list by its header to either edge.</p>
+<p><b>Side strip.</b> Closed, a strip of icons at the screen's edge; hovered, the list. The icons are the list's own, so the session you were looking at is still where your eye is. Drag the open list by its header to either edge.</p>
 </td>
 <td width="50%" valign="top">
-<img src="docs/images/notice.jpg" alt="Beside the closed strip, a notice reads: Migrate billing to Stripe webhooks, Needs you">
-<p><b>It speaks up.</b> When a session finishes, hits an error or needs you while the list is closed, a line beside its icon says so. Click it to go there.</p>
+<img src="docs/images/widget.jpg" alt="The round widget near the corner of the screen, juggling balls for the sessions at work with a count of 2 on its rim, and the list open above it">
+<p><b>Round widget.</b> A button you drag anywhere on screen. It juggles one ball per working session, its ring turns violet and pulses when a session needs you, and its badge counts what changed since you looked. Hover it and the list opens beside it.</p>
 </td>
 </tr>
 </table>
+
+Switch between them in the menu bar icon's menu, under <b>Show As</b>.
+
+<img src="docs/images/notice.jpg" alt="Beside the closed strip, a notice reads: Migrate billing to Stripe webhooks, Needs you">
+
+**It speaks up.** When a session finishes, hits an error or needs you while the list is closed, a short notice beside it says so. Click it to go there.
 
 <img src="docs/images/statuses.png" alt="The six status symbols: Needs you, Working, ChatGPT or Codex working, Done but not seen yet, Done, Hit an error">
 
@@ -82,7 +92,7 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 | Check | Done |
 | Exclamation mark | Hit an error |
 
-More in the [guide](docs/GUIDE.md): group by account and fold groups, pin a session to the top, search (Return goes to the first match), a round button instead of the strip, a list that stays open, and **Control+Option+J** to hide or show Juggle from anywhere. The menu bar icon shows how many sessions need you.
+More in the [guide](docs/GUIDE.md): group by account and fold groups, pin a session to the top, search (Return goes to the first match), a list that stays open, and **Control+Option+J** to hide or show Juggle from anywhere. The menu bar icon shows how many sessions need you.
 
 ## What it follows
 
@@ -143,10 +153,20 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 Juggle is supported by:
 
 <p>
-  <a href="https://www.altahq.com"><picture><source media="(prefers-color-scheme: dark)" srcset="Resources/sponsors/alta-white.svg"><img src="Resources/sponsors/alta.svg" alt="Alta" height="32" align="middle"></picture></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
   <a href="https://blocks.diy"><picture><source media="(prefers-color-scheme: dark)" srcset="Resources/sponsors/blocks-white.svg"><img src="Resources/sponsors/blocks.svg" alt="Blocks" height="44" align="middle"></picture></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://www.altahq.com"><picture><source media="(prefers-color-scheme: dark)" srcset="Resources/sponsors/alta-white.svg"><img src="Resources/sponsors/alta.svg" alt="Alta" height="32" align="middle"></picture></a>
 </p>
+
+## Contributors
+
+<table>
+<tr>
+<td align="center" width="120"><a href="https://github.com/doneumark"><img src="https://github.com/doneumark.png?size=192" width="96" height="96" alt="Don Neumark"><br><b>Don Neumark</b></a></td>
+<td align="center" width="120"><a href="https://github.com/francisziv"><img src="https://github.com/francisziv.png?size=192" width="96" height="96" alt="Ziv Francis"><br><b>Ziv Francis</b></a></td>
+<td align="center" width="120"><a href="https://github.com/francisziv/juggle/graphs/contributors"><b>+2</b><br>more contributors</a></td>
+</tr>
+</table>
 
 ## License
 
