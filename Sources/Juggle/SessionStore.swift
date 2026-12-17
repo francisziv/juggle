@@ -1,4 +1,5 @@
 import AppKit
+import ScriptingBridge
 import Foundation
 
 enum SessionStatus: String, Codable {
@@ -1302,51 +1303,46 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// Finds the Chrome tab showing this chat and brings it (and its window) to the front.
-    /// The first time, macOS asks to let Juggle control Google Chrome.
+    /// Brings forward the Chrome tab that shows `url`. Without one, a claude.ai tab goes there (one in the
+    /// same part of claude.ai first, then any; windows in front first), rather than a new tab every time.
+    /// False when Chrome has no claude.ai tab at all.
+    ///
+    /// Each running copy of Chrome is asked by its process. Asked by name, a second copy started with a
+    /// profile folder of its own (as some tools start one) answers for all of them, with no windows.
     private func focusChromeTab(url: String) -> Bool {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").isEmpty else {
-            return false
+        struct Place { let chrome: SBApplication; let window: SBObject; let tabs: SBElementArray; let urls: [String] }
+        var places: [Place] = []
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome") {
+            guard let chrome = SBApplication(processIdentifier: copy.processIdentifier) else { continue }
+            chrome.timeout = 180 // ticks: 3 seconds (this runs on the main thread)
+            for case let window as SBObject in (chrome.value(forKey: "windows") as? SBElementArray) ?? SBElementArray() {
+                guard let tabs = window.value(forKey: "tabs") as? SBElementArray,
+                      let urls = tabs.value(forKey: "URL") as? [String] else { continue }
+                places.append(Place(chrome: chrome, window: window, tabs: tabs, urls: urls))
+            }
         }
-        let safe = url.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        // The part of claude.ai it belongs to: a Code session goes to a tab on Code, a chat to one on chats.
+        func show(_ place: Place, tab i: Int, goTo: String?) {
+            if let goTo, let tab = place.tabs.object(at: i) as? SBObject { tab.setValue(goTo, forKey: "URL") }
+            place.window.setValue(i + 1, forKey: "activeTabIndex")
+            place.window.setValue(1, forKey: "index")
+            place.chrome.activate()
+        }
+        for place in places {
+            if let i = place.urls.firstIndex(where: { $0.hasPrefix(url) }) {
+                show(place, tab: i, goTo: nil)
+                return true
+            }
+        }
         let area = url.hasPrefix("https://claude.ai/code/") ? "https://claude.ai/code" : "https://claude.ai/chat"
-        // 1. A tab that shows it: that tab comes forward.
-        // 2. Otherwise a claude.ai tab goes there, rather than a new tab every time: one in the same part of
-        //    claude.ai, else any; the window in front first (windows are in front-to-back order).
-        let script = """
-        tell application "Google Chrome"
-            repeat with w in windows
-                set i to 0
-                repeat with t in tabs of w
-                    set i to i + 1
-                    if (URL of t) starts with "\(safe)" then
-                        set active tab index of w to i
-                        set index of w to 1
-                        activate
-                        return "ok"
-                    end if
-                end repeat
-            end repeat
-            repeat with wanted in {"\(area)", "https://claude.ai/"}
-                repeat with w in windows
-                    set i to 0
-                    repeat with t in tabs of w
-                        set i to i + 1
-                        if (URL of t) starts with (wanted as text) then
-                            set URL of t to "\(safe)"
-                            set active tab index of w to i
-                            set index of w to 1
-                            activate
-                            return "ok"
-                        end if
-                    end repeat
-                end repeat
-            end repeat
-        end tell
-        return "missing"
-        """
-        return runScript(script, what: "Chrome tab lookup") == "ok"
+        for wanted in [area, "https://claude.ai/"] {
+            for place in places {
+                if let i = place.urls.firstIndex(where: { $0.hasPrefix(wanted) }) {
+                    show(place, tab: i, goTo: url)
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// Runs an AppleScript and gives what it returned. It runs on the main thread, so an app that does
