@@ -25,7 +25,7 @@ cd ~/juggle && bash install.sh
 
 This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` (existing settings are kept, a `.bak` backup is made) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
-Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button, to groups by account or, on macOS 26, to a Liquid Glass look from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
+Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button or to groups by account from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want
 

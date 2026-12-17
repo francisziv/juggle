@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 
 enum Theme {
+    /// What Juggle's surfaces are made of where there is no Liquid Glass (see `glassAvailable`); also the
+    /// dark of what is cut out of, or written on, a bright colour.
     static let panel = Color(hex: 0x17141F)
     /// The plate under a hovered row, the search box, a card, a chip. A veil of light and not a paint, so
-    /// that it lifts off whatever is behind it: the panel's own colour, or glass over any window.
+    /// that it lifts off whatever is behind it: glass over any window, or the panel's own colour.
     static let raised = Color(hex: 0xB9A8FF).opacity(0.10)
     static let card = Color(hex: 0xB9A8FF).opacity(0.09)
     static let ring = Color(hex: 0x3A3350)
@@ -26,13 +28,14 @@ enum Theme {
     /// that what is behind the glass still colours it (see `Ink` for the text on it).
     static let glassTint = Color(hex: 0x130F22).opacity(0.65)
 
-    /// Liquid Glass exists from macOS 26 on (and for a build made with tools that know it).
-    static var glassAvailable: Bool {
+    /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
+    /// that know it); before that, its surfaces are the solid `panel` colour.
+    static let glassAvailable: Bool = {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) { return true }
         #endif
         return false
-    }
+    }()
 }
 
 extension View {
@@ -50,15 +53,9 @@ extension View {
     }
 }
 
-private struct GlassSurfaceKey: EnvironmentKey { static let defaultValue = false }
 private struct StripClosedKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
-    /// Juggle's surfaces are Liquid Glass (else the solid panel colour).
-    var glassSurface: Bool {
-        get { self[GlassSurfaceKey.self] }
-        set { self[GlassSurfaceKey.self] = newValue }
-    }
     /// The list is closed to a strip: only its icons show.
     var stripClosed: Bool {
         get { self[StripClosedKey.self] }
@@ -66,10 +63,10 @@ extension EnvironmentValues {
     }
 }
 
-/// What a Juggle surface (the list, a pop-up) is made of: the solid panel colour with a hairline round
-/// it and a shadow under it, or Liquid Glass in Juggle's tint with a lit rim. `alert` outlines it in violet.
+/// What a Juggle surface (the list, a pop-up) is made of: Liquid Glass in Juggle's tint with a lit rim
+/// and a shadow round it; where there is no Liquid Glass, the solid panel colour with a hairline round it
+/// and a shadow under it. `alert` outlines it in violet.
 struct Surface<S: InsettableShape>: ViewModifier {
-    @Environment(\.glassSurface) private var glass
     let shape: S
     var outline: Color = Theme.ring
     var alert = false
@@ -80,7 +77,7 @@ struct Surface<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if glass, Theme.glassAvailable {
+        if Theme.glassAvailable {
             content
                 .clipShape(shape)
                 .juggleGlass(in: shape)
@@ -115,12 +112,11 @@ struct Surface<S: InsettableShape>: ViewModifier {
 extension View {
     /// For what stands beside the list's icons: out of sight while the list is closed to a strip.
     func besideIcons() -> some View { modifier(BesideIcons()) }
-    /// Coloured for the surface it is on (see `Ink`).
-    func ink(_ ink: Ink) -> some View { modifier(InkColour(ink: ink)) }
+    func ink(_ ink: Ink) -> some View { foregroundColor(ink.colour) }
 }
 
-/// The colours of small text that have a lighter form on Liquid Glass: a bright page behind the glass
-/// lifts it, and each of these stays above 4.5:1 on it even with a blank white page there.
+/// The colours of small text that are lighter on Liquid Glass than on the solid panel: a bright page
+/// behind the glass lifts it, and each of these stays above 4.5:1 on it even with a blank white page there.
 enum Ink {
     /// Second lines and quiet symbols.
     case quiet
@@ -129,19 +125,14 @@ enum Ink {
     /// "Needs you".
     case needsYou
 
-    func colour(onGlass: Bool) -> Color {
+    var colour: Color {
+        let onGlass = Theme.glassAvailable
         switch self {
         case .quiet: return onGlass ? Color(hex: 0xD4CEE8) : Theme.secondary
         case .working: return onGlass ? Color(hex: 0xF6BDA8) : Theme.claudeText
         case .needsYou: return onGlass ? Color(hex: 0xDCD3FF) : Theme.violetText
         }
     }
-}
-
-private struct InkColour: ViewModifier {
-    @Environment(\.glassSurface) private var glass
-    let ink: Ink
-    func body(content: Content) -> some View { content.foregroundColor(ink.colour(onGlass: glass)) }
 }
 
 private struct BesideIcons: ViewModifier {
@@ -170,7 +161,6 @@ struct ListWindowView: View {
         ZStack {
             if controller.listMounted { SessionList(store: store, controller: controller) }
         }
-        .environment(\.glassSurface, controller.glass)
         .padding(Metrics.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -243,7 +233,7 @@ struct WidgetButton: View {
     }
 
     @ViewBuilder private var disc: some View {
-        if controller.glass, Theme.glassAvailable {
+        if Theme.glassAvailable {
             Color.clear.juggleGlass(in: Circle())
         } else {
             // A touch lighter at the top, so it reads as a lit surface and not a flat hole.
@@ -281,7 +271,6 @@ struct WidgetMenu: View {
         Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
         Toggle("Keep the list open", isOn: $controller.keepListOpen)
         Toggle("Group by account", isOn: $store.grouped)
-        if Theme.glassAvailable { Toggle("Liquid Glass", isOn: $controller.glass) }
         Button(controller.style == .strip ? "Show as a round button" : "Show as a side strip") {
             controller.style = controller.style == .strip ? .button : .strip
         }
@@ -508,7 +497,6 @@ struct GroupHeader: View {
     /// Only the arrow will show (side strip, closed).
     var bare = false
     let action: () -> Void
-    @Environment(\.glassSurface) private var glass
     @State private var hovering = false
 
     var body: some View {
@@ -535,10 +523,10 @@ struct GroupHeader: View {
                         chip("\(group.waiting) need\(group.waiting == 1 ? "s" : "") you", text: .white, fill: Theme.violet)
                     }
                     if group.thinking > 0 {
-                        chip("\(group.thinking) working", text: Ink.working.colour(onGlass: glass), fill: Theme.raised)
+                        chip("\(group.thinking) working", text: Ink.working.colour, fill: Theme.raised)
                     }
                     if group.unseen > 0 {
-                        chip("\(group.unseen) unseen", text: Ink.working.colour(onGlass: glass), fill: Theme.claude.opacity(0.16))
+                        chip("\(group.unseen) unseen", text: Ink.working.colour, fill: Theme.claude.opacity(0.16))
                     }
                     chip("\(group.sessions.count)", text: Theme.chipText, fill: Theme.raised)
                 }
@@ -556,7 +544,7 @@ struct GroupHeader: View {
 
     @ViewBuilder private var stripSign: some View {
         if folded {
-            let colour = group.waiting > 0 ? Theme.violetLight : group.thinking > 0 || group.unseen > 0 ? Theme.claude : Ink.quiet.colour(onGlass: glass)
+            let colour = group.waiting > 0 ? Theme.violetLight : group.thinking > 0 || group.unseen > 0 ? Theme.claude : Ink.quiet.colour
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { _ in Circle().fill(colour).frame(width: 3, height: 3) }
             }
@@ -968,7 +956,6 @@ struct SessionRow: View {
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
-    @Environment(\.glassSurface) private var glass
     @State private var hovering = false
     @State private var hoveringClose = false
     @State private var hoveringPin = false
@@ -1023,7 +1010,7 @@ struct SessionRow: View {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(hoveringClose ? .white : Ink.quiet.colour(onGlass: glass))
+                            .foregroundColor(hoveringClose ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
                             .background(Circle().fill(hoveringClose ? Theme.ring : Color.clear))
                             .contentShape(Circle())
@@ -1035,7 +1022,7 @@ struct SessionRow: View {
                     Button(action: onPin) {
                         Image(systemName: session.pinned ? "pin.slash" : "pin")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(hoveringPin ? .white : Ink.quiet.colour(onGlass: glass))
+                            .foregroundColor(hoveringPin ? .white : Ink.quiet.colour)
                             .frame(width: 24, height: 24)
                             .background(Circle().fill(hoveringPin ? Theme.ring : Color.clear))
                             .contentShape(Circle())
@@ -1078,7 +1065,6 @@ struct SessionText: View {
     var extra: String? = nil
     /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
     var origin: String? = nil
-    @Environment(\.glassSurface) private var glass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1107,15 +1093,15 @@ struct SessionText: View {
         var parts = [session.elapsed(at: date)]
         if let origin, !origin.isEmpty { parts.append(origin) }
         if project, !session.project.isEmpty { parts.append(session.project) }
-        let grey = Ink.quiet.colour(onGlass: glass)
+        let grey = Ink.quiet.colour
         let rest = Text(parts.joined(separator: " · ")).foregroundColor(grey)
         let word: Text? = {
             // (A pop-up brings its own word: what just happened.)
             let finished = session.failed ? Session.failedLabel : nil
             guard let label = extra ?? (session.status == .done ? finished : session.status.label) else { return nil }
             switch session.status {
-            case .thinking: return Text(label).foregroundColor(Ink.working.colour(onGlass: glass)).fontWeight(.medium)
-            case .waiting: return Text(label).foregroundColor(Ink.needsYou.colour(onGlass: glass)).fontWeight(.semibold)
+            case .thinking: return Text(label).foregroundColor(Ink.working.colour).fontWeight(.medium)
+            case .waiting: return Text(label).foregroundColor(Ink.needsYou.colour).fontWeight(.semibold)
             case .done: return Text(label).foregroundColor(Theme.chipText).fontWeight(.medium)
             }
         }()
@@ -1184,7 +1170,7 @@ struct StatusDot: View {
 }
 
 /// The body of a session's icon: a disc lit from above, with a fine bright rim, as the Mac draws its
-/// own. Painted, not glass: it sits on the list, which may itself be glass.
+/// own. Painted, not glass: it sits on the list, which is itself glass.
 struct Bead: View {
     let top: Color
     let bottom: Color
@@ -1217,7 +1203,6 @@ struct ToastWindowView: View {
         Group {
             if model.beside { ToastCallouts(model: model) } else { ToastStack(model: model) }
         }
-        .environment(\.glassSurface, model.glass)
     }
 }
 
@@ -1244,7 +1229,6 @@ struct ToastCallouts: View {
 struct Callout: View {
     let item: ToastItem
     @ObservedObject var model: ToastModel
-    @Environment(\.glassSurface) private var glass
     @State private var hovering = false
     /// No wider than this: it lies over what you are working on.
     private static let widest: CGFloat = 260
@@ -1259,7 +1243,7 @@ struct Callout: View {
                 .truncationMode(.tail)
             Text(item.text)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(waiting ? Ink.needsYou.colour(onGlass: glass) : Theme.chipText)
+                .foregroundColor(waiting ? Ink.needsYou.colour : Theme.chipText)
                 .lineLimit(1)
                 .fixedSize()
         }
