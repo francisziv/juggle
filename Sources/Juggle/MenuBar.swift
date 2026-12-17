@@ -20,12 +20,17 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
-        // Next to the icon: how many sessions are waiting for you (nothing when none is).
+        // On the icon: how many sessions are waiting for you (today's icon when none is). See `MenuBadge`.
         watching = store.$sessions
             .map { $0.filter { $0.status == .waiting }.count }
             .removeDuplicates() // (the list changes many times a minute; this number seldom does)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] waiting in self?.item.button?.title = waiting > 0 ? " \(waiting)" : "" }
+            .sink { [weak self] waiting in
+                guard let button = self?.item.button else { return }
+                button.image = MenuBadge.icon(count: waiting)
+                button.title = ""
+                button.setAccessibilityLabel(MenuBadge.accessibilityLabel(waiting))
+            }
     }
 
     /// The menu is put together each time it opens, so it always shows how things stand. At the top, how
@@ -101,22 +106,10 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
             // a little up and to the left. (This image is not flipped: y goes up.)
             let k = 2.6
             let centre = NSPoint(x: rect.midX - 0.83, y: rect.midY - 1.22)
-            func point(_ u: Double) -> NSPoint {
-                NSPoint(x: centre.x + k * (sin(u) + 2 * sin(2 * u)),
-                        y: centre.y - k * (cos(u) - 2 * cos(2 * u)))
-            }
-            let loop = NSBezierPath()
-            for i in 0...240 {
-                let p = point(Double(i) / 240 * 2 * .pi)
-                if i == 0 { loop.move(to: p) } else { loop.line(to: p) }
-            }
-            loop.close()
-            loop.lineWidth = 1.5
-            loop.lineJoinStyle = .round
-            NSColor.black.setStroke()
-            loop.stroke()
+            MenuBadge.knot(centre: centre).stroke()
             // The ball, at the tip of the lower right loop, with a little clear space around it.
-            let ball = point(0.867)
+            let u = 0.867
+            let ball = NSPoint(x: centre.x + k * (sin(u) + 2 * sin(2 * u)), y: centre.y - k * (cos(u) - 2 * cos(2 * u)))
             func disc(_ radius: Double) -> NSBezierPath {
                 NSBezierPath(ovalIn: NSRect(x: ball.x - radius, y: ball.y - radius, width: radius * 2, height: radius * 2))
             }

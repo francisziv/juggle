@@ -2,19 +2,18 @@ import AppKit
 import SwiftUI
 
 /// The round button: drag it anywhere, hover it to open the list.
-/// It juggles one ball per working session and counts the sessions that changed unseen.
+/// It juggles one ball per working session, rests a ball at the bottom for each session that needs you (at most 3),
+/// and counts the sessions that changed unseen.
 struct WidgetButton: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
-    @State private var pulse = false
+    @StateObject private var motion = WidgetMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let markSize: CGFloat = 42
 
     /// What the button shows, in words.
     private var summary: String {
         var parts: [String] = []
-        if store.waitingCount > 0 { parts.append("\(store.waitingCount) need you") }
+        if store.waitingCount > 0 { parts.append("\(store.waitingCount) need\(store.waitingCount == 1 ? "s" : "") you") }
         if store.thinkingCount > 0 { parts.append("\(store.thinkingCount) working") }
         if store.unseenCount > 0 { parts.append("\(store.unseenCount) changed since you last looked") }
         return parts.isEmpty ? "Nothing new" : parts.joined(separator: ", ")
@@ -27,23 +26,9 @@ struct WidgetButton: View {
     }
 
     @ViewBuilder private var button: some View {
-        let needsYou = store.waitingCount > 0
         ZStack {
             disc
-            // The ring carries the mark's two colours the other way round (orange on the left, where the
-            // path is violet), so the two answer each other. It is quiet at rest and turns solid violet,
-            // pulsing, while a session needs you.
-            Circle()
-                .strokeBorder(
-                    LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: JuggleMark.lineWidth(for: Self.markSize) // as thick as the path it surrounds
-                )
-                .opacity(needsYou ? 0 : 0.42)
-            Circle().strokeBorder(Theme.violet, lineWidth: JuggleMark.lineWidth(for: Self.markSize))
-                .opacity(needsYou ? (pulse ? 0.35 : 1) : 0)
-                .animation(pulse ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default, value: pulse)
-            JuggleMark(working: store.thinkingCount)
-                .frame(width: Self.markSize, height: Self.markSize)
+            WidgetFace(motion: motion)
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
         // On the rim, top right, and reaching past it: clear of the mark.
@@ -68,9 +53,10 @@ struct WidgetButton: View {
                 }
                 .exclusively(before: TapGesture().onEnded { controller.toggle() })
         )
-        // (The ring starts to pulse when a session comes to need you, not only if one did at launch.)
-        .onAppear { pulse = needsYou && !reduceMotion }
-        .onChange(of: needsYou) { pulse = $0 && !reduceMotion }
+        // Shown (at launch, or again): how things stand, without replaying it. Then each change moves the balls.
+        .onAppear { motion.update(store.sessions, reduceMotion: reduceMotion) }
+        .onDisappear { motion.reset() }
+        .onChange(of: store.sessions) { motion.update($0, reduceMotion: reduceMotion) }
         .contextMenu { WidgetMenu(store: store, controller: controller) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Juggle")
@@ -183,7 +169,7 @@ struct JuggleMark: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { timeline in
             Canvas { context, size in
                 Self.draw(in: &context, size: size, working: working,
-                          time: timeline.date.timeIntervalSinceReferenceDate * 0.85) { Self.balls[$0].pace }
+                          time: timeline.date.timeIntervalSinceReferenceDate * 0.85) { Self.pace($0) }
             }
         }
     }
@@ -192,19 +178,17 @@ struct JuggleMark: View {
     /// `working` balls, ball `i` going at `pace(i)`. A function of its own so a picture can be drawn at any moment.
     static func draw(in context: inout GraphicsContext, size: CGSize, working: Int, time: Double,
                      pace: (Int) -> Double) {
+        draw(in: &context, size: size, balls: Array(0..<min(max(working, 0), balls.count)), time: time, pace: pace)
+    }
+
+    /// The mark with the balls of these palette colours (each keeps its colour, its starting place and its pace,
+    /// so a ball that leaves takes nothing from the others), ball colour `i` going at `pace(i)`.
+    static func draw(in context: inout GraphicsContext, size: CGSize, balls palette: [Int], time: Double,
+                     pace: (Int) -> Double) {
         let w = size.width, h = size.height
-        let reach = w * 0.37
-        // A trefoil knot, seen from the front: its loops reach `reach` from the knot's middle, and
-        // it is centred in the frame by its height (it reaches 3 up and 2.06 down, in its own units).
-        func point(_ u: Double) -> CGPoint {
-            let k = Double(reach) / 3
-            let x = sin(u) + 2 * sin(2 * u)
-            let y = cos(u) - 2 * cos(2 * u) + 0.47
-            return CGPoint(x: Double(w) / 2 + k * x, y: Double(h) / 2 + k * y)
-        }
         var track = Path()
         for i in 0...240 {
-            let p = point(Double(i) / 240 * 2 * .pi)
+            let p = point(Double(i) / 240 * 2 * .pi, in: size)
             if i == 0 { track.move(to: p) } else { track.addLine(to: p) }
         }
         track.closeSubpath()
@@ -216,16 +200,11 @@ struct JuggleMark: View {
         )
 
         // Up to 8 balls are drawn; past that they would be too small to count anyway.
-        let count = min(working, balls.count)
-        // Balls get smaller as they get more numerous, so they don't crowd the path.
-        let unit = w * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
-
+        let shown = palette.prefix(balls.count).map { $0 % balls.count }
         func draw(_ index: Int, at u: Double, scale: CGFloat, opacity: Double) {
             let ball = balls[index]
-            // Like a thrown ball, it is a touch bigger at the top of each loop (nearer to you).
-            let lift = 1 + 0.12 * CGFloat(abs(sin(u)))
-            let r = unit * ball.size * scale * lift
-            let p = point(u)
+            let r = radius(of: index, count: shown.count, at: u, width: w) * scale
+            let p = point(u, in: size)
             let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
             var layer = context
             layer.opacity = opacity
@@ -235,22 +214,54 @@ struct JuggleMark: View {
             ))
         }
 
-        for i in 0..<count {
-            // Starting places are uneven on purpose (the golden angle): evenly spaced balls
-            // mirror each other and all reach the middle at the same moment.
-            let start = Double(i) * 2.39996
+        for i in shown {
             let pace = pace(i)
-            // Like a thrown ball: it hangs at the top of each loop and falls fast through the bottom.
-            func position(_ t: Double) -> Double {
-                let v = t * pace + start
-                return v - 0.3 * cos(2 * v)
-            }
             // A short fading tail, so the movement reads as a glide and not as steps.
             for step in stride(from: 4, through: 1, by: -1) {
-                draw(i, at: position(time - Double(step) * 0.07),
+                draw(i, at: position(of: i, at: time - Double(step) * 0.07, pace: pace),
                      scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
             }
-            draw(i, at: position(time), scale: 1, opacity: 1)
+            draw(i, at: position(of: i, at: time, pace: pace), scale: 1, opacity: 1)
         }
+    }
+
+    /// The point `u` of the knot (0 to 2π goes round it once) in a frame of this size. A trefoil knot, seen
+    /// from the front: its loops reach 0.37 of the width from the knot's middle, and it is centred in the frame
+    /// by its height (it reaches 3 up and 2.06 down, in its own units).
+    static func point(_ u: Double, in size: CGSize) -> CGPoint {
+        let k = Double(size.width * 0.37) / 3
+        let x = sin(u) + 2 * sin(2 * u)
+        let y = cos(u) - 2 * cos(2 * u) + 0.47
+        return CGPoint(x: Double(size.width) / 2 + k * x, y: Double(size.height) / 2 + k * y)
+    }
+
+    /// Where on the knot ball colour `index` is at `time`, going at `pace`.
+    static func position(of index: Int, at time: Double, pace: Double) -> Double {
+        // Starting places are uneven on purpose (the golden angle): evenly spaced balls
+        // mirror each other and all reach the middle at the same moment.
+        let v = time * pace + Double(index) * 2.39996
+        // Like a thrown ball: it hangs at the top of each loop and falls fast through the bottom.
+        return v - 0.3 * cos(2 * v)
+    }
+
+    /// The radius of ball colour `index` at `u` when `count` balls juggle on a mark this wide.
+    static func radius(of index: Int, count: Int, at u: Double, width: CGFloat) -> CGFloat {
+        // Balls get smaller as they get more numerous, so they don't crowd the path.
+        let unit = width * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
+        // Like a thrown ball, it is a touch bigger at the top of each loop (nearer to you).
+        let lift = 1 + 0.12 * CGFloat(abs(sin(u)))
+        return unit * balls[index % balls.count].size * lift
+    }
+
+    /// The pace of ball colour `index` in the app.
+    static func pace(_ index: Int) -> Double { balls[index % balls.count].pace }
+
+    /// How many ball colours there are (the most balls that juggle at once).
+    static var colours: Int { balls.count }
+
+    /// The two colours of ball colour `index`'s gradient, lit and base.
+    static func colours(of index: Int) -> (light: UInt32, base: UInt32) {
+        let ball = balls[index % balls.count]
+        return (ball.light, ball.base)
     }
 }
