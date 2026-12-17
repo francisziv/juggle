@@ -472,7 +472,9 @@ final class DesktopWatcher {
         // The user is looking at this session when its window is the front one of the front app.
         let seen = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && r.focused
         let key = "\(status)|\(title)|\(seen)"
-        guard lastKeys[chatID] != key else { return status }
+        // (Nothing new in the window, but its session was marked unseen after the last look, by its hook: the
+        // user is looking at it, so the mark has to go.)
+        guard lastKeys[chatID] != key || (seen && store?.isUnseen(desktopID: "desktop-\(chatID)") == true) else { return status }
         lastKeys[chatID] = key
         store?.applyExternal(
             id: "desktop-\(chatID)",

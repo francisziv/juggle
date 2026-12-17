@@ -12,6 +12,7 @@ Unofficial community project, not affiliated with Anthropic.
 | claude.ai in Chrome | Small Chrome extension | 3 clicks |
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
+| ChatGPT desktop app and Codex (working / done) | The app's own records on your Mac (`~/.codex` and its log) | Automatic |
 
 Sessions are listed as soon as Juggle starts: you don't have to send a message first. They come as one list (those that need you first, then those working, then the newest), and each row says where its session lives: "CLI · you@work.com", "T3 Code · you@work.com", "Desktop app · you@work.com", "Web · you@home.com". This covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app; two config folders signed in to the same account are told apart by the folder's name ("CLI · claude-work"). Choose **Group by Account** in the menu bar icon's menu to split the list into one group per place and account instead.
 
@@ -60,7 +61,7 @@ Everything stays on your Mac. The app only listens on `127.0.0.1`, and keeps its
 - For Claude Code, Juggle reads the start and end of each recent transcript (`<config folder>/projects`) for the title, folder and account, and the account's email from `.claude.json`. For the desktop app it reads the records of its Code and Cowork sessions.
 - To find the folders Claude keeps its profiles in, whatever they are called, Juggle looks once a minute at the command line of running `claude` processes and copies of the Claude app (the `--user-data-dir` they were started with, and `CLAUDE_CONFIG_DIR`). It keeps the folders it found in `~/Library/Application Support/Juggle/profiles.json`, and nothing else from those processes.
 - The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your recent chats. It tells Juggle which chats and Code sessions your claude.ai tabs show, the moment a tab opens, closes or moves on. For Claude Code sessions on the web (claude.ai/code) it asks claude.ai every half minute for their state (working, needs you, done, hit an error), the way the Code page fills its sidebar; a session is listed while a tab or a desktop app window shows it. These addresses aren't a documented API; if one stops working, only open tabs are listed.
-- With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status.
+- With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status. While a session in VS Code or Cursor is marked unseen, it also reads the title of that editor's front window, to tell when you have opened the session's tab.
 
 ## Update and remove
 
@@ -75,7 +76,7 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 
 - Desktop app: chats are listed only once they have been open in a window (Code and Cowork sessions are listed from disk). Live status is seen only for the session open in each window, and depends on the app's current interface.
 - claude.ai: the Claude in Chrome side panel isn't covered. A chat that isn't open in a tab is opened in Chrome's last used profile, which may be signed in to another account.
-- A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab or desktop app window in front. For sessions in a terminal or an editor, Juggle can't tell that you were already looking.
+- A session counts as seen when you click it in Juggle, send it a new message, or have its claude.ai tab, its desktop app window or (with desktop watching on) its Claude tab in VS Code or Cursor in front. For sessions in a terminal, Juggle can't tell that you were already looking.
 
 ## Sponsors
 

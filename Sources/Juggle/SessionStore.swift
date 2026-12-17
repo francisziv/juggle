@@ -115,10 +115,15 @@ struct Session: Identifiable, Equatable, Codable {
     /// Started by the T3 Code app, which runs Claude Code inside its own window.
     var isT3: Bool { entrypoint.lowercased().hasPrefix("t3") || appBundle == Session.t3Bundle }
     static let t3Bundle = "com.t3tools.t3code"
+    /// A chat of the ChatGPT app, or a Codex session.
+    var isOpenAI: Bool { id.hasPrefix(ChatGPTWatcher.idPrefix) }
+    /// Apps other than Claude that are listed too.
+    static let otherApps: Set<String> = ["ChatGPT", "Codex"]
 
     /// Where it runs, as the list names it: "CLI" for a terminal, else the name of the app it runs in.
     var groupName: String {
         guard kind == .code else { return kind.label }
+        if Self.otherApps.contains(sourceOverride) { return sourceOverride }
         if isT3 { return "T3 Code" }
         return isEditor ? sourceLabel : kind.label
     }
@@ -155,6 +160,11 @@ struct Session: Identifiable, Equatable, Codable {
         guard isEditor else { return false }
         if entrypoint.lowercased().contains("vscode") { return true }
         return entrypoint.isEmpty && termProgram.isEmpty
+    }
+
+    /// Whether its tab can be in a window of this app. (Until its first hook event, the editor isn't known.)
+    func runs(inEditor bundle: String) -> Bool {
+        appBundle.isEmpty ? ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"].contains(bundle) : appBundle == bundle
     }
 
     /// URL scheme the editor registers: cursor:// or vscode://
@@ -356,6 +366,8 @@ final class SessionStore: ObservableObject {
     private let folderWatch = FolderWatch()
     private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
+    private var chatGPTWatcher: ChatGPTWatcher?
+    private var editorWatcher: EditorWatcher?
 
     /// A data folder two running copies of the desktop app share (so they share one login), until the user
     /// has acknowledged it. The list shows a card for it.
@@ -388,6 +400,7 @@ final class SessionStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(watchDesktop, forKey: "watchDesktop")
             desktopWatcher?.setEnabled(watchDesktop)
+            editorWatcher?.setEnabled(watchDesktop)
         }
     }
 
@@ -443,6 +456,10 @@ final class SessionStore: ObservableObject {
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
         }
         if watchDesktop { desktopWatcher?.setEnabled(true) }
+        editorWatcher = EditorWatcher(store: self)
+        editorWatcher?.setEnabled(watchDesktop)
+        chatGPTWatcher = ChatGPTWatcher(maxAge: Self.window) { [weak self] in self?.applyChatGPT($0) }
+        chatGPTWatcher?.start()
     }
 
     var waitingCount: Int { sessions.filter { $0.status == .waiting }.count }
@@ -603,6 +620,14 @@ final class SessionStore: ObservableObject {
             default: status = .done
             }
             if staysRemoved(id, status: status) { return }
+            // The same chat open in the Claude app has its row already: the tab only tells its status.
+            let twin = "desktop-" + id.dropFirst("web-".count)
+            if id.hasPrefix("web-"), sessions.contains(where: { $0.id == twin }) {
+                upsert(twin, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
+                    s.status = status
+                }
+                return
+            }
             upsert(id, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
                 s.status = status
                 Self.setExternalTitle(&s, p.title ?? "")
@@ -620,10 +645,16 @@ final class SessionStore: ObservableObject {
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
+        var shownElsewhere: Set<String> = []
         let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
             guard !item.id.isEmpty, item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
                   let stamp = item.updatedAt,
                   let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
+            // A chat opened in the Claude desktop app is listed from there already: one row for it.
+            if sessions.contains(where: { $0.id == "desktop-\(item.id)" }) {
+                shownElsewhere.insert("web-\(item.id)")
+                return nil
+            }
             let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return ScannedSession(
                 id: "web-\(item.id)",
@@ -635,6 +666,7 @@ final class SessionStore: ObservableObject {
                 url: "https://claude.ai/chat/\(item.id)"
             )
         }
+        if !shownElsewhere.isEmpty { sessions.removeAll { shownElsewhere.contains($0.id) } }
         merge(found)
     }
 
@@ -964,6 +996,7 @@ final class SessionStore: ObservableObject {
             }
         }
         if atLaunch { wereThinking = [] }
+        Self.dropWindowTwins(&list)
         // Chats seen in a desktop app window learn their account once the accounts are known.
         // (A copy whose account is known from what it shows says better than its folder, which two copies
         // signed in to different accounts can share.)
@@ -990,7 +1023,9 @@ final class SessionStore: ObservableObject {
 
     /// Pinned sessions are kept: pinning says "I want this one around". So are those that finished
     /// without your having looked at them: clearing is for what you are done with.
-    func clearDone() { dismiss { $0.status == .done && !$0.pinned && !$0.unseen } }
+    func clearDone() {
+        dismiss { $0.status == .done && !$0.pinned && !$0.unseen }
+    }
 
     /// Removes every row, pinned ones too. Each comes back only if its session has new activity.
     func clearAll() { dismiss { _ in true } }
@@ -1237,6 +1272,7 @@ final class SessionStore: ObservableObject {
                 let stopped = Self.markStopped(&s, before: before)
                 if seen { s.unseen = false }
                 list[i] = s
+                Self.dropWindowTwins(&list)
                 let result = sorted(list)
                 if result != sessions { sessions = result }
                 if stopped, heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
@@ -1259,6 +1295,34 @@ final class SessionStore: ObservableObject {
                 s.account = account ?? self.accounts.byDataDir[dataDir] ?? s.account
             }
         }
+        // The same chat or Code session listed from claude.ai in Chrome ("web-<id>") is this row now.
+        let web = "web-" + (id.hasPrefix(prefix) ? id.dropFirst(prefix.count) : id.dropFirst("desktop-".count))
+        if sessions.contains(where: { $0.id == web }) { sessions.removeAll { $0.id == web } }
+    }
+
+    /// A Code session's window in the Claude app, seen before the session itself was heard of, gets a row
+    /// of its own ("desktop-code-…"). Once the session's row knows that window (its `desktopKey`), the
+    /// window's row is a second row for the same session: it goes, and a pin on it moves to the session.
+    private static func dropWindowTwins(_ list: inout [Session]) {
+        let windows = Set(list.compactMap { $0.desktopKey.isEmpty || $0.desktopKey == $0.id ? nil : $0.desktopKey })
+        guard list.contains(where: { windows.contains($0.id) }) else { return }
+        for twin in list where windows.contains(twin.id) && twin.pinned {
+            if let i = list.firstIndex(where: { $0.desktopKey == twin.id && $0.id != twin.id }) { list[i].pinned = true }
+        }
+        list.removeAll { windows.contains($0.id) }
+    }
+
+    /// An editor's window with this title is in front: the session whose tab it shows has been seen.
+    func sawEditorWindow(title: String, bundle: String) {
+        let here = sessions.filter { $0.isEditorTab && $0.runs(inEditor: bundle) }
+        guard let shown = EditorWatcher.session(shownIn: title, among: here), shown.unseen,
+              let i = sessions.firstIndex(where: { $0.id == shown.id }) else { return }
+        sessions[i].unseen = false
+    }
+
+    /// Whether the session the desktop watcher knows by this id still carries its unseen mark.
+    func isUnseen(desktopID id: String) -> Bool {
+        sessions.contains { $0.unseen && ($0.id == id || $0.desktopKey == id) }
     }
 
     /// The desktop app copy that showed these sessions quit: nothing in it is running any more.
@@ -1312,6 +1376,62 @@ final class SessionStore: ObservableObject {
         let before = dismissed.count
         dismissed = dismissed.filter { now.timeIntervalSince($0.value) < Self.window }
         if dismissed.count != before { scheduleSave() }
+    }
+
+    // MARK: - ChatGPT
+
+    /// The ChatGPT app's chats and Codex sessions: the watcher's list replaces what was listed before.
+    private func applyChatGPT(_ items: [ChatGPTWatcher.Item]) {
+        let now = Date()
+        var list = sessions
+        let ids = Set(items.map(\.id))
+        let gone = list.filter { $0.id.hasPrefix(ChatGPTWatcher.idPrefix) && !ids.contains($0.id) }
+        keepPins(of: gone) // (a pin waits for the chat to come back, as for every other session)
+        list.removeAll { $0.id.hasPrefix(ChatGPTWatcher.idPrefix) && !ids.contains($0.id) }
+        for item in items {
+            let status: SessionStatus = item.thinking ? .thinking : .done
+            let title = item.title.isEmpty ? "ChatGPT chat" : item.title
+            if let i = list.firstIndex(where: { $0.id == item.id }) {
+                var s = list[i]
+                s.title = title
+                if s.status != status {
+                    s.status = status
+                    s.since = now
+                    s.lastUpdate = now
+                } else if !item.thinking, item.lastActivity > s.since {
+                    s.since = item.lastActivity
+                    s.lastUpdate = item.lastActivity
+                }
+                list[i] = s
+            } else if item.thinking || !(dismissed[item.id].map { $0 >= item.lastActivity } ?? false) {
+                let since = item.thinking ? now : item.lastActivity
+                var s = Session(id: item.id, title: title, cwd: "", appBundle: ChatGPTWatcher.bundleID,
+                                termProgram: "", status: status, since: since, lastUpdate: since)
+                s.titleSource = .claude
+                s.url = item.url
+                s.sourceOverride = item.source
+                s.pinned = takePin(item.id)
+                list.append(s)
+            }
+        }
+        let result = sorted(list)
+        if result != sessions { sessions = result }
+    }
+
+    /// Opens a chat in the ChatGPT app. Its chatgpt.com links go to the right chat but leave the window where it
+    /// is, so codex://launch, which only brings the window forward, goes first.
+    private func openChatGPT(_ url: String) {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: ChatGPTWatcher.bundleID).first
+        // By path: another copy (an installer disk image, for example) can have the same bundle id.
+        let target = app?.bundleURL.map { ["-a", $0.path] } ?? ["-b", ChatGPTWatcher.bundleID]
+        guard url.hasPrefix("https://") else { // a local Codex session: its own link does both
+            run("/usr/bin/open", target + [url])
+            return
+        }
+        run("/usr/bin/open", target + ["codex://launch"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.run("/usr/bin/open", target + [url])
+        }
     }
 
     // MARK: - Remembering the list between restarts
@@ -1422,6 +1542,10 @@ final class SessionStore: ObservableObject {
             var list = sessions
             list[i].unseen = false
             sessions = list
+        }
+        if s.id.hasPrefix(ChatGPTWatcher.idPrefix) {
+            openChatGPT(s.url)
+            return
         }
         if s.url.hasPrefix("claude://") {
             // In the Claude desktop app: bring forward the window showing it (right copy of the app, right
