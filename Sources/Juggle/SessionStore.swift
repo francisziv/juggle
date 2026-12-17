@@ -212,6 +212,10 @@ struct HookPayload: Decodable {
     /// tabs (milliseconds since 1970).
     var instance: String?
     var takenAt: Double?
+    /// "ExternalCode": every session id claude.ai listed, of any age (`sessions` has only the recent ones),
+    /// and whether that was all of them (claude.ai gives at most a page).
+    var allIds: [String]?
+    var complete: Bool?
 }
 
 /// One recent claude.ai chat or Claude Code session on the web, as listed by the Chrome extension.
@@ -410,10 +414,6 @@ final class SessionStore: ObservableObject {
         }
         folderWatch.onChange = { [weak self] paths in
             guard let self else { return }
-            // (A profile whose session folders don't exist yet is watched whole until they do: only
-            // what concerns sessions counts, not every transcript line written.)
-            let paths = paths.filter { $0.contains("sessions") }
-            guard !paths.isEmpty else { return }
             self.watchProfileFolders()
             // A running-session file changed: a process started or ended, or one went busy or idle (which
             // only matters if a session came or went). A desktop record changed: read it.
@@ -723,11 +723,11 @@ final class SessionStore: ObservableObject {
         for id in finishedOutOfCopy { close(id, at: now) }
         merge(found)
 
-        // A cloud session claude.ai no longer lists was deleted or archived: it leaves, pin and all, unless
-        // a window of the desktop app shows it this moment. (Only from a whole list: the extension asks for
-        // at most 50, so a full one may have left some out.)
-        if !account.isEmpty, let listed = p.sessions, listed.count < 50 {
-            let ids = Set(listed.map { "desktop-code-\($0.id)" })
+        // A cloud session claude.ai no longer lists, however old, was deleted or archived: it leaves, pin
+        // and all, unless a window of the desktop app shows it this moment. (Only from a whole list: one
+        // page of it may leave some out. One that only got old leaves the way the others do, keeping its pin.)
+        if !account.isEmpty, p.complete == true, let all = p.allIds {
+            let ids = Set(all.map { "desktop-code-\($0)" })
             let gone = Set(sessions.lazy.filter { s in
                 s.id.hasPrefix("desktop-code-session_") && !ids.contains(s.id) && !self.desktopShown.contains(s.id)
                     && (s.account == account || s.account.hasPrefix(account + " · "))
@@ -1064,14 +1064,13 @@ final class SessionStore: ObservableObject {
 
     /// Watches every known profile's folder of running sessions and folders of session records.
     private func watchProfileFolders(lookAgain: Bool = true) {
-        // Each profile's folder of a kind, or the profile itself until that folder is made.
-        func folder(_ sub: String, in profile: String) -> String {
-            let path = profile + "/" + sub
-            return FileManager.default.fileExists(atPath: path) ? path : profile
-        }
-        let cli = HistoryScanner.configDirs().map { folder("sessions", in: $0) }
+        // Each profile's session folders, those that exist (the watch skips the others). One made later is
+        // watched from the next look, within a minute; meanwhile hooks and the app's windows tell of its
+        // sessions. (Watching the profile itself until then would mean every file the app writes, caches
+        // and all.)
+        let cli = HistoryScanner.configDirs().map { $0 + "/sessions" }
         let desktop = Profiles.shared.desktopFolders().flatMap {
-            [folder("claude-code-sessions", in: $0), folder("local-agent-mode-sessions", in: $0)]
+            [$0 + "/claude-code-sessions", $0 + "/local-agent-mode-sessions"]
         }
         // Folders that started being watched may have changed before, and a change made while one watch
         // gave way to the next was seen by neither: look again.
@@ -1546,7 +1545,7 @@ final class SessionStore: ObservableObject {
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = json["sessionId"] as? String,
                       let pid = (json["pid"] as? NSNumber)?.int32Value,
-                      Profiles.runsClaudeCode(pid) else { continue }
+                      Profiles.runsSession(json) else { continue }
                 found.append((id, pid))
             }
         }

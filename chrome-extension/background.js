@@ -178,10 +178,13 @@ async function pollCode() {
         codeAccount = me.email_address || (me.account && me.account.email_address) || "";
       } catch (e) { /* the account stays unnamed until a claude.ai tab names it */ }
     }
+    // (An answer without its list says nothing: posting an empty one would take every session away.)
+    if (!answer || !Array.isArray(answer.data)) return;
     const since = Date.now() - CODE_RECENT_MS;
-    const sessions = (answer.data || [])
+    const all = answer.data.filter((s) => s && typeof s.id === "string" && s.id.startsWith("cse_"));
+    const sessions = all
       .map((s) => ({ s, at: s.last_event_at || s.updated_at || s.created_at }))
-      .filter(({ s, at }) => s && typeof s.id === "string" && s.id.startsWith("cse_") && at && Date.parse(at) > since)
+      .filter(({ at }) => at && Date.parse(at) > since)
       .map(({ s, at }) => ({
         // Its page is claude.ai/code/session_…, the same id with another prefix.
         id: s.id.replace(/^cse_/, "session_"),
@@ -190,7 +193,10 @@ async function pollCode() {
         updated_at: at,
       }));
     await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(),
-      extension_version: chrome.runtime.getManifest().version, sessions });
+      extension_version: chrome.runtime.getManifest().version, sessions,
+      // Every session claude.ai still has, of any age, and whether that was all of them: what is missing
+      // from a whole list was deleted.
+      all_ids: all.map((s) => s.id.replace(/^cse_/, "session_")), complete: answer.data.length < 50 && !answer.has_more });
   } catch (e) {
     // Signed out of claude.ai, or the address changed: nothing to list.
   } finally {

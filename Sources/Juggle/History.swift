@@ -136,7 +136,7 @@ final class HistoryScanner {
             for file in Self.children(of: URL(fileURLWithPath: dir).appendingPathComponent("sessions"))
             where file.pathExtension == "json" {
                 guard let record = Self.json(file), let id = record["sessionId"] as? String,
-                      let pid = (record["pid"] as? NSNumber)?.int32Value, Profiles.runsClaudeCode(pid) else { continue }
+                      Profiles.runsSession(record) else { continue }
                 running.insert(id)
                 if record["status"] as? String == "busy" { busy.insert(id) }
             }

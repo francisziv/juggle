@@ -217,8 +217,23 @@ final class ClaudeCodeProcessTests: XCTestCase {
         XCTAssertFalse(Profiles.isClaudeCode(executable: "/usr/bin/notclaude", arguments: ["notclaude"]))
     }
 
-    func testThisProcessIsNot() {
-        XCTAssertFalse(Profiles.runsClaudeCode(getpid()))
-        XCTAssertFalse(Profiles.runsClaudeCode(0))
+    /// A session file is believed by when its process started, whatever that process is called.
+    func testSessionFileAndItsProcess() throws {
+        let pid = NSNumber(value: getpid())
+        let started = try XCTUnwrap(Profiles.startTime(of: getpid()))
+        let utc = DateFormatter()
+        utc.locale = Locale(identifier: "en_US_POSIX")
+        utc.timeZone = TimeZone(identifier: "UTC")
+        utc.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        let ms = { (d: Date) in NSNumber(value: d.timeIntervalSince1970 * 1000) }
+
+        XCTAssertTrue(Profiles.runsSession(["pid": pid, "procStart": utc.string(from: started)]), "its own process")
+        XCTAssertFalse(Profiles.runsSession(["pid": pid, "procStart": utc.string(from: started - 3600)]),
+                       "a process number reused by a later process")
+        XCTAssertTrue(Profiles.runsSession(["pid": pid, "startedAt": ms(started + 60)]), "started before its session")
+        XCTAssertFalse(Profiles.runsSession(["pid": pid, "startedAt": ms(started - 3600)]),
+                       "started after the session it is said to run")
+        XCTAssertFalse(Profiles.runsSession(["pid": pid]), "no times: by name, and this test is not Claude Code")
+        XCTAssertFalse(Profiles.runsSession(["pid": NSNumber(value: 0), "startedAt": ms(started + 60)]))
     }
 }

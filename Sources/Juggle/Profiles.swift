@@ -150,12 +150,40 @@ final class Profiles {
         return name == "claude" || executable.contains("/claude/versions/") || name == "node" || name == "bun"
     }
 
-    /// Whether this process runs now and is Claude Code: a session file left behind by a crash can name a
-    /// process number that something else uses by now.
-    static func runsClaudeCode(_ pid: pid_t) -> Bool {
-        guard pid > 0, kill(pid, 0) == 0, let exe = executable(of: pid) else { return false }
+    /// Whether the process a running-session file names still runs it. A file left behind by a crash names
+    /// a process number that something started since may use by now: the process must have started when the
+    /// file says (`procStart`, to the second), or at least before the session did (`startedAt`). Only a
+    /// file with neither falls back to what the process is called.
+    static func runsSession(_ record: [String: Any]) -> Bool {
+        guard let pid = (record["pid"] as? NSNumber)?.int32Value, pid > 0, kill(pid, 0) == 0 else { return false }
+        if let started = startTime(of: pid) {
+            if let text = record["procStart"] as? String, let recorded = procStartFormat.date(from: text) {
+                return abs(started.timeIntervalSince(recorded)) <= 2
+            }
+            if let ms = (record["startedAt"] as? NSNumber)?.doubleValue {
+                return started.timeIntervalSince1970 <= ms / 1000 + 2
+            }
+        }
+        guard let exe = executable(of: pid) else { return false }
         if isClaudeCode(executable: exe, arguments: []) { return true }
         return arguments(of: pid).map { isClaudeCode(executable: exe, arguments: $0.args) } ?? false
+    }
+
+    /// `procStart` is written like "Thu Dec 17 13:35:11 2026", in UTC.
+    private static let procStartFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        return f
+    }()
+
+    /// When a process started.
+    static func startTime(of pid: pid_t) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
     }
 
     /// Learns the profiles these processes use: a desktop copy's data folder, a `claude`'s config folder.
