@@ -1,0 +1,40 @@
+{
+  "skills": {
+    "appkit-interop": {
+      "commit": "b81fd9eb0c96f5cfa06cab4479560bdec4c52592",
+      "computedHash": "9fb0dbb63d93078e77919fe7b381872a5f46642bd562de3be9c1db2e5dba07bb",
+      "skillPath": "plugins/build-macos-apps/skills/appkit-interop/SKILL.md",
+      "source": "openai/plugins",
+      "sourceType": "github"
+    },
+    "swiftui-expert-skill": {
+      "commit": "5d05fea14f6a570b347ff20326a874ed8e4e5c0b",
+      "computedHash": "fc63735fb1760ae4cff511bb19d5605e53c02aee0a25bd281d9ad2595087bbc4",
+      "skillPath": "skills/swiftui-expert-skill/SKILL.md",
+      "source": "AvdLee/SwiftUI-Agent-Skill",
+      "sourceType": "github"
+    },
+    "swiftui-ui-patterns": {
+      "commit": "05ba982bfeb0d77d3c97d4542b0ee15034d05f84",
+      "computedHash": "e23fe9ebf7353b70408a9582c90b7bb2eb8ccdf1ed53e704aff00af45add9986",
+      "skillPath": "swiftui-ui-patterns/SKILL.md",
+      "source": "Dimillian/Skills",
+      "sourceType": "github"
+    },
+    "window-management": {
+      "commit": "b81fd9eb0c96f5cfa06cab4479560bdec4c52592",
+      "computedHash": "68b6266074311f53f26c7546f390be6bd1241981ce7f22bfcc1b4308a23f702b",
+      "skillPath": "plugins/build-macos-apps/skills/window-management/SKILL.md",
+      "source": "openai/plugins",
+      "sourceType": "github"
+    },
+    "write-swift": {
+      "commit": "2f93ed7588b98677c9c7906ff60f9691dc4dd50a",
+      "computedHash": "749d1f94b66456cf3e985fe01a75afd70cceb238872a0eccc6ae25104ea9234a",
+      "skillPath": "skills/write-swift/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

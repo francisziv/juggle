@@ -33,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Juggle brings the right Chrome tab to the front when you click a claude.ai session.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Juggle brings the right Chrome tab, terminal tab or Claude window to the front when you click a session.</string>
 </dict>
 </plist>
 PLIST
@@ -52,6 +52,8 @@ for _ in $(seq 1 25); do
   pgrep -x Juggle >/dev/null 2>&1 || break
   sleep 0.2
 done
+# (Juggle quits the ordinary way when asked, to save its list first. One that does not answer is stopped.)
+pkill -9 -x Juggle >/dev/null 2>&1 || true
 # Each build is a new app to macOS, so an old Accessibility switch no longer applies to it.
 # Clear it, so the app can ask cleanly (only matters if "Watch Claude desktop chats" is on).
 tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -70,8 +72,8 @@ if ! pgrep -x Juggle >/dev/null 2>&1; then
 fi
 
 echo
-echo "Done. The panel is on the right edge of your screen."
-echo "Start or continue a Claude Code session to see it appear."
+echo "Done. Juggle is the strip of icons on the right edge of your screen."
+echo "Hover it to see your Claude sessions of the last 24 hours; drag the open list by its header to move it."
 if [ "$(defaults read "$BUNDLE_ID" watchDesktop 2>/dev/null)" = "1" ]; then
   echo "Claude desktop app: System Settings opened on Accessibility. Turn on the 'Juggle' switch."
 fi

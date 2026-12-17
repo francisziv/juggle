@@ -3,21 +3,41 @@ import ApplicationServices
 
 /// Experimental: follows chats and Code sessions (local or cloud) in the Claude desktop app through macOS Accessibility.
 /// It reads the open chat's buttons (Stop = thinking, an approval button or a question = needs you) and its address
-/// (claude.ai/chat/<id>), so a click can open that chat again. Only the chat that's open in the app is seen.
+/// (claude.ai/chat/<id>), so a click can open that chat again. Only the chat that's open in the app is seen,
+/// from the moment it is open (the app's Code and Cowork sessions are also listed from its records on disk).
 /// It reacts to change events from the app; while a chat is thinking it also looks every 2 seconds,
 /// so it notices when the answer ends.
 final class DesktopWatcher {
     static let bundleID = "com.anthropic.claudefordesktop"
+    static let defaultDataDir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/Claude")
+
+    /// The data folder a running copy of the Claude app uses. A second copy (another account) is started
+    /// with --user-data-dir=<folder>; without it, the app uses its default folder.
+    static func dataDir(ofPID pid: pid_t) -> String {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return defaultDataDir }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return defaultDataDir }
+        // The block holds: the argument count, the program's path, then each argument, ended by a zero byte.
+        let count = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        let parts = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true)
+        let flag = "--user-data-dir="
+        for part in parts.dropFirst().prefix(Int(max(count, 0))) {
+            let arg = String(decoding: part, as: UTF8.self)
+            if arg.hasPrefix(flag) { return (String(arg.dropFirst(flag.count)) as NSString).standardizingPath }
+        }
+        return defaultDataDir
+    }
 
     private weak var store: SessionStore?
     /// One connection per running Claude app. There can be several: `open -n` starts separate copies
     /// (for example one per account), each its own process.
-    private var attached: [pid_t: (observer: AXObserver, element: AXUIElement)] = [:]
+    private var attached: [pid_t: (observer: AXObserver, element: AXUIElement, dataDir: String)] = [:]
     /// Where each session was last seen, so a click can bring that exact window forward.
     private var lastSeen: [String: (pid: pid_t, window: AXUIElement)] = [:]
     private var scanWork: DispatchWorkItem?
     private var followUp: Timer?
-    private var seenWork = Set<String>()
     private var lastKeys: [String: String] = [:]
     private var enabled = false
     private var permissionWait: Timer?
@@ -144,12 +164,16 @@ final class DesktopWatcher {
         ]
         for n in notifications { AXObserverAddNotification(obs, element, n as CFString, refcon) }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
-        attached[pid] = (obs, element)
+        attached[pid] = (obs, element, Self.dataDir(ofPID: pid))
     }
 
     private func detach(pid: pid_t) {
         guard let a = attached.removeValue(forKey: pid) else { return }
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(a.observer), .defaultMode)
+        // That copy of the app is gone (or no longer watched): nothing seen in it is running as far as we know.
+        let gone = Set(lastSeen.filter { $0.value.pid == pid }.keys)
+        store?.markDone(ids: gone)
+        for id in gone { lastKeys[String(id.dropFirst("desktop-".count))] = nil }
         lastSeen = lastSeen.filter { $0.value.pid != pid }
     }
 
@@ -163,14 +187,13 @@ final class DesktopWatcher {
 
     // MARK: - Jumping to a session
 
-    /// Brings forward the Claude window that shows this session. Returns false when a link should be used
-    /// instead (only safe with a single copy of the app: a link can't choose which copy or account opens it).
+    /// Brings forward the Claude window that shows this session. Returns false when that window has moved
+    /// on to another session (or was never seen): the session's link then opens it again.
     func focus(sessionID: String) -> Bool {
-        let single = attached.count <= 1
         guard let seen = lastSeen[sessionID],
               let app = NSRunningApplication(processIdentifier: seen.pid) else { return false }
         let stillThere = findWebArea(seen.window).flatMap { sessionKey(from: url($0)) }.map { "desktop-\($0.id)" } == sessionID
-        if !stillThere && single { return false } // the window moved on to another chat: the link reopens this one
+        if !stillThere { return false } // the window moved on to another chat: the link reopens this one
         AXUIElementPerformAction(seen.window, kAXRaiseAction as CFString)
         app.activate(options: [])
         return true
@@ -284,10 +307,10 @@ final class DesktopWatcher {
 
         // A question or approval waiting for you wins over "thinking".
         let status: SessionStatus = approval ? .waiting : (stop ? .thinking : .done)
-        if status != .done { seenWork.insert(chatID) }
-
-        guard seenWork.contains(chatID) else { return status } // idle chats you only browsed stay out
-        let key = "\(status)|\(title)"
+        // The user is looking at this session when its window is the front one of the front app.
+        let seen = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            && attached[pid].flatMap { element($0.element, kAXFocusedWindowAttribute) }.map { CFEqual($0, window) } == true
+        let key = "\(status)|\(title)|\(seen)"
         guard lastKeys[chatID] != key else { return status }
         lastKeys[chatID] = key
         store?.applyExternal(
@@ -295,7 +318,9 @@ final class DesktopWatcher {
             status: status,
             title: title.isEmpty ? "Claude chat" : title,
             url: found.link,
-            source: "Claude app"
+            source: "Claude app",
+            dataDir: attached[pid]?.dataDir ?? "",
+            seen: seen
         )
         return status
     }
@@ -311,6 +336,11 @@ final class DesktopWatcher {
         if let range = path.range(of: "/chat/") {
             let id = path[range.upperBound...].prefix(while: isID)
             return id.isEmpty ? nil : (String(id), "claude://claude.ai/chat/\(id)")
+        }
+        // A Code session that runs on this Mac: the app has a link that opens exactly it.
+        if path.hasPrefix("/epitaxy") || path.hasPrefix("/code"),
+           let part = path.split(separator: "/").first(where: { $0.hasPrefix("local_") }), part.allSatisfy(isID) {
+            return ("code-\(part)", SessionStore.desktopSessionLink + part)
         }
         // Code sessions (local or cloud) live at /epitaxy/session_<id> in the desktop app, /code/... on the web.
         if let part = path.split(separator: "/").first(where: { $0.hasPrefix("session_") }), part.allSatisfy(isID) {

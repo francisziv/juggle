@@ -1,6 +1,6 @@
 # Installing Juggle (instructions for AI agents)
 
-You are installing a macOS app (no Dock icon, just a floating panel) for the user. Do every step yourself; only stop for the few things macOS or Chrome require a person to click, and tell the user exactly what to click.
+You are installing a macOS app (no Dock icon, just a small widget at the edge of the screen and an icon in the menu bar) for the user. Do every step yourself; only stop for the few things macOS or Chrome require a person to click, and tell the user exactly what to click.
 
 ## 1. Check requirements
 
@@ -23,9 +23,9 @@ If `~/juggle` already exists, run `git pull` in it instead.
 cd ~/juggle && bash install.sh
 ```
 
-This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` (existing settings are kept, a `.bak` backup is made) and starts the panel. If the build fails, read the compiler error, fix it and run again.
+This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` (existing settings are kept, a `.bak` backup is made) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
-Verify: `pgrep -x Juggle` prints a process id. Tell the user the panel is on the right edge of the screen and that sessions appear from their next message (already-open sessions pick up the hook on their next prompt).
+Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button, to groups by account or, on macOS 26, to a Liquid Glass look from the menu bar icon), and that hovering it lists their Claude Code sessions of the last 24 hours right away. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want
 
@@ -42,9 +42,12 @@ It opens `chrome://extensions` and copies the extension folder's path. Chrome do
 1. Turn on **Developer mode** (top right).
 2. Click **Load unpacked**.
 3. Press Cmd+Shift+G, paste, press Enter, click **Select**.
-4. Reload open claude.ai tabs.
 
-The first click on a Chrome session in the panel makes macOS ask to let Juggle control Google Chrome; tell them to allow it.
+Open claude.ai tabs are picked up without reloading them. The extension is loaded per Chrome profile: if they use claude.ai in several profiles (several accounts), they repeat these steps in each one.
+
+Before they do, say what it reads: the status of the chat open in each claude.ai tab, their account's email, and the titles and times of their chats of the last 24 hours, sent only to the app on this Mac.
+
+The first click on a Chrome session in the list makes macOS ask to let Juggle control Google Chrome; tell them to allow it.
 
 ### Claude desktop app
 
@@ -63,7 +66,7 @@ Before they do, say what it allows: Juggle can read the Claude app's window (but
 
 Then:
 
-- Ask the user to confirm the switch is on. Do not report the desktop app part as done before they confirm. The app connects by itself a few seconds later, and the "Allow watching the Claude app" row in the panel disappears.
+- Ask the user to confirm the switch is on. Do not report the desktop app part as done before they confirm. The app connects by itself a few seconds later, and the "Allow watching the Claude app" row in the list disappears.
 - If Juggle is not in the list: click **+** under the list, press Cmd+Shift+G, type `~/Applications`, choose **Juggle**, then turn its switch on.
 - If System Settings didn't open: `open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"`.
 - The switch has to be turned on again after every update (`bash install.sh` makes a new build, which macOS treats as a new app). Remind the user each time you update.
@@ -78,7 +81,7 @@ osascript -e 'tell application "System Events" to make login item at end with pr
 
 ## 6. Finish
 
-Tell the user in two or three lines: the panel is installed, how to open it (hover the strip on the right edge), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
+Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the whole list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
 
 ## Updating and removing
 
@@ -87,14 +90,17 @@ Tell the user in two or three lines: the panel is installed, how to open it (hov
 
 ## Questions users ask
 
-- "How do I hide / close it?" Control+Option+J hides the panel and shows it again (also in the right-click menu). To quit completely: right-click the panel › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
-- "The panel disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
+- "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu, and in the menu of Juggle's icon in the menu bar, which is how to bring back a hidden widget). To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
+- "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
+- "A session I removed came back." A removed row returns when that session is active again. Rows leave by themselves 24 hours after their last activity.
+- "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.
 - "The shortcut does nothing." Another app may use the same keys. The shortcut is set in `Sources/Juggle/main.swift` (`kVK_ANSI_J`, `controlKey | optionKey`); change it there and run `bash install.sh`.
 
 ## Troubleshooting
 
-- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that "Watch Claude desktop chats (beta)" is ticked in the panel's right-click menu.
+- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that "Watch Claude desktop chats (beta)" is ticked in the widget's right-click menu.
 
-- No sessions appear: send a new prompt in the session first. Then test the app with
+- A Claude Code session shows no live status: send a new prompt in it first. Then test the app with
   `echo '{"session_id":"t","hook_event_name":"UserPromptSubmit","cwd":"/tmp","prompt":"test"}' | ~/.claude/hooks/sessions-hook.sh` (a "test" row should appear; remove it with its ×).
-- Desktop app session not detected: right-click the panel › **Save Claude app debug snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).
+- claude.ai chats don't appear: the extension must be loaded in the Chrome profile that has claude.ai open, and reloaded (the arrow on its card in `chrome://extensions`) after every update. Only chats open in a tab appear if claude.ai stopped answering the extension's request for the recent chats.
+- Desktop app session not detected: right-click the widget › **Save Claude app debug snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).
