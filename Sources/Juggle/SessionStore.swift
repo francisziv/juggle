@@ -77,9 +77,6 @@ struct Session: Identifiable, Equatable, Codable {
     /// Set when its last turn ended on an error. (Optional, for lists saved before this existed.)
     var failedFlag: Bool?
 
-    /// Shown instead of the time on the row's second line ("Idle" for a Done agent not seen working).
-    var note: String?
-
     /// The session stopped on an error (and has not run since): finished, but not well.
     var failed: Bool {
         get { failedFlag ?? false }
@@ -118,7 +115,7 @@ struct Session: Identifiable, Equatable, Codable {
     var isT3: Bool { entrypoint.lowercased().hasPrefix("t3") || appBundle == Session.t3Bundle }
     static let t3Bundle = "com.t3tools.t3code"
     /// Apps other than Claude that are listed too.
-    static let otherApps: Set<String> = ["ChatGPT", "Codex", "Done"]
+    static let otherApps: Set<String> = ["ChatGPT", "Codex"]
 
     /// Where it runs, as the list names it: "CLI" for a terminal, else the name of the app it runs in.
     var groupName: String {
@@ -318,7 +315,6 @@ final class SessionStore: ObservableObject {
     private var accounts = AccountBook()
     private var desktopWatcher: DesktopWatcher?
     private var chatGPTWatcher: ChatGPTWatcher?
-    private var doneWatcher: DoneWatcher?
     private var editorWatcher: EditorWatcher?
 
     /// True while desktop watching is on but Accessibility isn't allowed yet (the panel shows an "Allow" row).
@@ -331,7 +327,6 @@ final class SessionStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(watchDesktop, forKey: "watchDesktop")
             desktopWatcher?.setEnabled(watchDesktop)
-            doneWatcher?.setEnabled(watchDesktop)
             editorWatcher?.setEnabled(watchDesktop)
         }
     }
@@ -359,8 +354,6 @@ final class SessionStore: ObservableObject {
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
         }
         if watchDesktop { desktopWatcher?.setEnabled(true) }
-        doneWatcher = DoneWatcher { [weak self] in self?.applyDone($0) }
-        doneWatcher?.setEnabled(watchDesktop)
         editorWatcher = EditorWatcher(store: self)
         editorWatcher?.setEnabled(watchDesktop)
         chatGPTWatcher = ChatGPTWatcher(maxAge: Self.window) { [weak self] in self?.applyChatGPT($0) }
@@ -846,9 +839,8 @@ final class SessionStore: ObservableObject {
 
     /// Pinned sessions are kept: pinning says "I want this one around". So are those that finished
     /// without your having looked at them: clearing is for what you are done with.
-    /// Done's agents stay: they are a list of what exists, not of what ran.
     func clearDone() {
-        dismiss { $0.status == .done && !$0.pinned && !$0.unseen && !$0.id.hasPrefix(DoneWatcher.idPrefix) }
+        dismiss { $0.status == .done && !$0.pinned && !$0.unseen }
     }
 
     /// Removes every row, pinned ones too. Each comes back only if its session has new activity.
@@ -1006,7 +998,7 @@ final class SessionStore: ObservableObject {
     private func tidy() {
         let now = Date()
         var list = sessions.filter {
-            $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window || $0.id.hasPrefix(DoneWatcher.idPrefix)
+            $0.pinned || now.timeIntervalSince($0.lastUpdate) < Self.window
         }
         // A claude.ai tab repeats its status while Claude works. If it goes quiet (tab closed, Chrome quit),
         // the chat isn't running any more as far as we can tell.
@@ -1031,7 +1023,7 @@ final class SessionStore: ObservableObject {
         if dismissed.count != before { scheduleSave() }
     }
 
-    // MARK: - ChatGPT and Done
+    // MARK: - ChatGPT
 
     /// The ChatGPT app's chats and Codex sessions: the watcher's list replaces what was listed before.
     private func applyChatGPT(_ items: [ChatGPTWatcher.Item]) {
@@ -1061,34 +1053,6 @@ final class SessionStore: ObservableObject {
                 s.titleSource = .claude
                 s.url = item.url
                 s.sourceOverride = item.source
-                list.append(s)
-            }
-        }
-        let result = sorted(list)
-        if result != sessions { sessions = result }
-    }
-
-    /// Done's agents, as its side list shows them.
-    private func applyDone(_ items: [DoneWatcher.Item]) {
-        let now = Date()
-        var list = sessions
-        let ids = Set(items.map(\.id))
-        list.removeAll { $0.id.hasPrefix(DoneWatcher.idPrefix) && !ids.contains($0.id) }
-        for item in items {
-            if let i = list.firstIndex(where: { $0.id == item.id }) {
-                guard list[i].status != item.status else { continue }
-                list[i].status = item.status
-                list[i].since = now
-                list[i].lastUpdate = now
-                list[i].note = nil
-            } else if item.status != .done || dismissed[item.id] == nil {
-                // Not working when first seen: since when is not known, so it says "Idle" and goes below the rest.
-                let idle = item.status == .done
-                var s = Session(id: item.id, title: item.title, cwd: "", appBundle: DoneWatcher.bundleID,
-                                termProgram: "", status: item.status, since: idle ? .distantPast : now, lastUpdate: now)
-                s.titleSource = .claude
-                s.sourceOverride = "Done"
-                s.note = idle ? "Idle" : nil
                 list.append(s)
             }
         }
@@ -1196,10 +1160,6 @@ final class SessionStore: ObservableObject {
         }
         if s.id.hasPrefix(ChatGPTWatcher.idPrefix) {
             openChatGPT(s.url)
-            return
-        }
-        if s.id.hasPrefix(DoneWatcher.idPrefix) {
-            doneWatcher?.focus(sessionID: s.id)
             return
         }
         if s.url.hasPrefix("claude://") {
