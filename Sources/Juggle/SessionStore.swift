@@ -440,8 +440,14 @@ final class SessionStore: ObservableObject {
                 s.failed = true
             }
         case "SessionEnd":
-            // Closed, but it stays listed until its 24 hours are over.
-            update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            // Closed (its tab or terminal was closed, or it exited): it leaves the list, as a removed row
+            // does, and comes back only if it is resumed.
+            // A pinned one stays, finished: pinning says "I want this one around".
+            if sessions.first(where: { $0.id == id })?.pinned == true {
+                update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            } else {
+                close(id, at: now)
+            }
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
             let status: SessionStatus
@@ -687,6 +693,15 @@ final class SessionStore: ObservableObject {
         for s in sessions where shouldRemove(s) { dismissed[s.id] = now }
         sessions.removeAll(where: shouldRemove)
         // At once, not a second later: a removal should hold even if Juggle is stopped right after.
+        saveNow()
+    }
+
+    /// A session that ended. Claude Code may still write the end into the session's file just after the
+    /// hook, which would count as new activity for the scan of those files; a few seconds' grace covers it.
+    private func close(_ id: String, at now: Date) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        dismissed[id] = now.addingTimeInterval(10)
+        sessions.removeAll { $0.id == id }
         saveNow()
     }
 
