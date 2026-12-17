@@ -160,13 +160,11 @@ Juggle is supported by:
 
 ## Contributors
 
-<table>
-<tr>
-<td align="center" width="120"><a href="https://github.com/doneumark"><img src="https://github.com/doneumark.png?size=192" width="96" height="96" alt="Don Neumark"><br><b>Don Neumark</b></a></td>
-<td align="center" width="120"><a href="https://github.com/francisziv"><img src="https://github.com/francisziv.png?size=192" width="96" height="96" alt="Ziv Francis"><br><b>Ziv Francis</b></a></td>
-<td align="center" width="120"><a href="https://github.com/francisziv/juggle/graphs/contributors"><b>+2</b><br>more contributors</a></td>
-</tr>
-</table>
+<p align="center">
+  <a href="https://github.com/doneumark"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/doneumark-dark.png"><img src="docs/images/contributors/doneumark-light.png" width="150" alt="Don Neumark (@doneumark)"></picture></a>
+  <a href="https://github.com/francisziv"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/francisziv-dark.png"><img src="docs/images/contributors/francisziv-light.png" width="150" alt="Ziv Francis (@francisziv)"></picture></a>
+  <a href="https://github.com/francisziv/juggle/graphs/contributors"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/contributors/more-dark.png"><img src="docs/images/contributors/more-light.png" width="150" alt="Two more contributors"></picture></a>
+</p>
 
 ## License
 

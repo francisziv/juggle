@@ -189,6 +189,31 @@ final class ReadmeShots: XCTestCase {
         }
     }
 
+    /// The README's contributors: each a round photo in a ring of the knot's two colours, name and handle
+    /// beneath, and one more circle for everyone else. Transparent, with the text in GitHub's own colours
+    /// for its light and dark pages. (The photos are the GitHub ones, kept in docs/images/contributors.)
+    @MainActor func testContributors() throws {
+        let people = [("doneumark", "Don Neumark"), ("francisziv", "Ziv Francis")]
+        for (theme, ink, quiet) in [("light", Color(hex: 0x1F2328), Color(hex: 0x59636E)),
+                                    ("dark", Color(hex: 0xE6EDF3), Color(hex: 0x9198A1))] {
+            for (login, name) in people {
+                let photo = try XCTUnwrap(NSImage(contentsOf: Self.out.appendingPathComponent("contributors/\(login).jpg")))
+                let view = Contributor(name: name, handle: "@\(login)", ink: ink, quiet: quiet) {
+                    Image(nsImage: photo).resizable().scaledToFill()
+                }
+                try write(view, "contributors/\(login)-\(theme).png")
+            }
+            let more = Contributor(name: "More", handle: "all contributors", ink: ink, quiet: quiet) {
+                ZStack {
+                    Circle().fill(LinearGradient(colors: [Theme.violet.opacity(0.22), Theme.claude.opacity(0.22)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Text("+2").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundColor(ink)
+                }
+            }
+            try write(more, "contributors/more-\(theme).png")
+        }
+    }
+
     /// Every status symbol, with what it means.
     @MainActor func testStatuses() throws {
         struct Item { let name: String, status: SessionStatus, unseen: Bool, failed: Bool, openAI: Bool }
@@ -477,5 +502,32 @@ private struct DemoButton: View {
         .overlay(alignment: .topTrailing) {
             CountBadge(count: sessions.filter(\.marked).count).offset(x: 6, y: -6)
         }
+    }
+}
+
+/// One contributor: a round picture in a ring of the knot's colours, with a name and a quieter line beneath.
+private struct Contributor<Picture: View>: View {
+    let name: String
+    let handle: String
+    let ink: Color
+    let quiet: Color
+    @ViewBuilder let picture: () -> Picture
+
+    var body: some View {
+        VStack(spacing: 10) {
+            picture()
+                .frame(width: 88, height: 88)
+                .clipShape(Circle())
+                .padding(4)
+                .overlay(Circle().strokeBorder(LinearGradient(colors: [Theme.violet, Theme.claude],
+                                                              startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2.5))
+                .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 4)
+            VStack(spacing: 2) {
+                Text(name).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
+                Text(handle).font(.system(size: 12)).foregroundColor(quiet)
+            }
+        }
+        .padding(.vertical, 8)
+        .frame(width: 150)
     }
 }
