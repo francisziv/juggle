@@ -62,37 +62,35 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 ## A look around
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/images/strip-opens.gif" alt="The closed strip of icons at the screen's edge slides open into the full list; each icon stays in its row">
-<p><b>Side strip.</b> Closed, a strip of icons at the screen's edge; hovered, the list. The icons are the list's own, so the session you were looking at is still where your eye is. Drag the open list by its header to either edge.</p>
-</td>
-<td width="50%" valign="top">
-<img src="docs/images/widget.jpg" alt="The round widget near the corner of the screen, juggling balls for the sessions at work with a count of 2 on its rim, and the list open above it">
-<p><b>Round widget.</b> A button you drag anywhere on screen. It juggles one ball per working session, its ring turns violet and pulses when a session needs you, and its badge counts what changed since you looked. Hover it and the list opens beside it.</p>
-</td>
-</tr>
-</table>
+### Two ways to keep it
 
-Switch between them in the menu bar icon's menu, under <b>Show As</b>.
+<img src="docs/images/modes.gif" alt="Two screens side by side. Left: a strip of session icons at the screen's right edge widens into the full list. Right: a round button in the corner, juggling balls for the sessions at work with a count of 2 on its rim, and the list opening above it.">
+
+- **Side strip:** sits at the edge of your screen. Hover it and the list slides out, each session in the row its icon was in.
+- **Round widget:** a button you put anywhere. It juggles one ball per working session and pulses violet when one needs you.
+
+Pick one under **Show As** in the menu bar icon's menu.
+
+### It tells you when something changes
 
 <img src="docs/images/notice.jpg" alt="Beside the closed strip, a notice reads: Migrate billing to Stripe webhooks, Needs you">
 
-**It speaks up.** When a session finishes, hits an error or needs you while the list is closed, a short notice beside it says so. Click it to go there.
+When a session finishes, hits an error or needs you while the list is closed, a short notice says so. Click it to go there.
+
+### Every session's state at a glance
 
 <img src="docs/images/statuses.png" alt="The six status symbols: Needs you, Working, ChatGPT or Codex working, Done but not seen yet, Done, Hit an error">
 
-| Symbol | Means |
-| --- | --- |
-| Violet question mark | Needs you: Claude asked for approval or a choice |
-| Claude's orange spark, turning | Working |
-| OpenAI's knot, turning | ChatGPT or Codex working |
-| Check with an orange dot | Done, and you haven't looked yet |
-| Check | Done |
-| Exclamation mark | Hit an error |
+**Needs you** means Claude is waiting for your approval or a choice.
 
-More in the [guide](docs/GUIDE.md): group by account and fold groups, pin a session to the top, search (Return goes to the first match), a list that stays open, and **Control+Option+J** to hide or show Juggle from anywhere. The menu bar icon shows how many sessions need you.
+### And more
+
+- **Control+Option+J** hides or shows Juggle from anywhere.
+- Group sessions by account, and fold the groups you don't need.
+- Pin a session to the top, or search: Return goes to the first match.
+- Keep the list open instead of opening it on hover.
+
+All of it is in the [guide](docs/GUIDE.md).
 
 ## What it follows
 

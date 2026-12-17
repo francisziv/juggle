@@ -106,50 +106,26 @@ final class ReadmeShots: XCTestCase {
         try write(view, "social-preview.jpg", scale: 1)
     }
 
-    /// The strip opening under the mouse: the list slides out from the screen's edge, each icon in its row.
-    @MainActor func testStripOpens() throws {
-        let size = CGSize(width: 560, height: Self.listHeight + 48)
-        let right = size.width - Metrics.edge
+    /// Both ways to keep Juggle, side by side, opening and closing on one loop: closed, opening, open,
+    /// closing. The balls juggle all the way round (a seamless loop, see `Mark`).
+    @MainActor func testModes() throws {
+        let fps = 15.0
+        let count = Int(Mark.loop * fps)
         var frames: [CGImage] = []
-        var delays: [Double] = []
-        let steps = 22
-        for i in 0...(steps + 2) {
-            let t = min(1, Double(i) / Double(steps))
-            let eased = 1 - pow(1 - t, 3)
-            let width = Metrics.strip + (Metrics.listWidth - Metrics.strip) * eased
-            let panel = CGRect(x: right - width, y: 24, width: width, height: Self.listHeight)
-            let view = ZStack(alignment: .topLeading) {
-                Desktop(size: size, plain: true)
-                Glass(backdrop: Desktop(size: size, plain: true), frame: panel, width: width)
-                DemoList(closed: width < 150)
-                    .frame(width: width, alignment: .leading).clipped()
-                    .offset(x: panel.minX, y: panel.minY)
+        for i in 0..<count {
+            let t = Double(i) / fps
+            // Closed until 1.1 s, opening for 0.5 s, open until 4.3 s, closing for 0.3 s, then closed.
+            let open: Double
+            switch t {
+            case ..<1.1: open = 0
+            case ..<1.6: open = (t - 1.1) / 0.5
+            case ..<4.3: open = 1
+            case ..<4.6: open = 1 - (t - 4.3) / 0.3
+            default: open = 0
             }
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .clipped()
-            frames.append(try image(view, scale: 1.5))
-            delays.append(i == 0 ? 1.2 : i > steps ? 2.4 : 0.03)
+            frames.append(try image(Modes(open: open, time: t).frame(width: Modes.size.width, height: Modes.size.height), scale: 1))
         }
-        try writeGIF(frames, delays: delays, "strip-opens.gif")
-    }
-
-    /// Widget mode: the round button, put anywhere, with the list open above it.
-    @MainActor func testWidget() throws {
-        let size = CGSize(width: 560, height: Self.listHeight + Metrics.gap + Metrics.circle + 72)
-        let d = Metrics.circle
-        let button = CGRect(x: size.width - 64 - d, y: size.height - 32 - d, width: d, height: d)
-        let list = CGRect(x: button.maxX - Metrics.listWidth, y: button.minY - Metrics.gap - Self.listHeight,
-                          width: Metrics.listWidth, height: Self.listHeight)
-        let view = ZStack(alignment: .topLeading) {
-            Desktop(size: size, plain: true)
-            Glass(backdrop: Desktop(size: size, plain: true), frame: list, width: Metrics.listWidth)
-            DemoList(closed: false).offset(x: list.minX, y: list.minY)
-            Glass(backdrop: Desktop(size: size, plain: true), frame: button, width: d, radius: d / 2)
-            DemoButton().offset(x: button.minX, y: button.minY)
-        }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .clipped()
-        try write(view, "widget.jpg")
+        try writeGIF(frames, delays: Array(repeating: 1 / fps, count: count), "modes.gif")
     }
 
     /// Closed to a strip, a session that needs you says so beside its icon.
@@ -284,12 +260,14 @@ final class ReadmeShots: XCTestCase {
 /// The open list (or the strip), as `SessionList` lays it out, from Juggle's own views.
 private struct DemoList: View {
     let closed: Bool
+    /// A fixed moment for the mark (a frame of an animation); nil: it moves on its own.
+    var time: Double?
 
     var body: some View {
         let sessions = ReadmeShots.sessions
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Metrics.symbolGap) {
-                Tile().overlay(JuggleMark(working: sessions.filter { $0.status == .thinking }.count).frame(width: 30, height: 30))
+                Tile().overlay(Mark(working: sessions.filter { $0.status == .thinking }.count, time: time).frame(width: 30, height: 30))
                 Text("Juggle")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
@@ -488,6 +466,7 @@ private struct LogoFrame: View {
 /// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session in a ring
 /// of its two colours, and the count of sessions that changed unseen on its rim.
 private struct DemoButton: View {
+    var time: Double?
     var body: some View {
         let sessions = ReadmeShots.sessions
         let mark: CGFloat = 42
@@ -496,7 +475,7 @@ private struct DemoButton: View {
                 .strokeBorder(LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
                               lineWidth: JuggleMark.lineWidth(for: mark))
                 .opacity(0.42)
-            JuggleMark(working: sessions.filter { $0.status == .thinking }.count).frame(width: mark, height: mark)
+            Mark(working: sessions.filter { $0.status == .thinking }.count, time: time).frame(width: mark, height: mark)
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
         .overlay(alignment: .topTrailing) {
@@ -529,5 +508,117 @@ private struct Contributor<Picture: View>: View {
         }
         .padding(.vertical, 8)
         .frame(width: 150)
+    }
+}
+
+/// Juggle's mark, at a fixed moment of the README's loops when one is given (every ball back where it started
+/// when the loop begins again), else as the app draws it.
+private struct Mark: View {
+    let working: Int
+    let time: Double?
+    static let loop = 4.8
+    static let laps = [1.0, 1.0, 2.0, 1.0, 2.0, 1.0, 1.0, 2.0]
+
+    var body: some View {
+        if let time {
+            Canvas { context, size in
+                JuggleMark.draw(in: &context, size: size, working: working, time: time) { Self.laps[$0] * 2 * .pi / Self.loop }
+            }
+        } else {
+            JuggleMark(working: working)
+        }
+    }
+}
+
+/// The two ways to keep Juggle, side by side as two screens: the side strip at the right edge and the round
+/// widget in the corner. `open` is how far each list is open (0 closed, 1 open).
+private struct Modes: View {
+    let open: Double
+    let time: Double
+    static let panel = CGSize(width: 540, height: ReadmeShots.listHeight + 64 + Metrics.gap + Metrics.circle + 28)
+    static let gap: CGFloat = 32
+    /// The space right of each list (and of the button), the same in both screens so the two line up.
+    static let margin: CGFloat = 24
+    static var size: CGSize { CGSize(width: panel.width * 2 + gap, height: panel.height) }
+
+    var body: some View {
+        HStack(spacing: Self.gap) {
+            screen("Side strip", "Hover the strip at the screen's edge") { strip }
+            screen("Round widget", "Hover the button, wherever you put it") { widget }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(Color(hex: 0x0B0912))
+    }
+
+    private func screen(_ title: String, _ note: String, @ViewBuilder _ content: () -> some View) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return ZStack(alignment: .topLeading) {
+            shape.fill(LinearGradient(colors: [Color(hex: 0x1D1830), Color(hex: 0x141120)], startPoint: .top, endPoint: .bottom))
+            content()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
+                Text(note).font(.system(size: 12)).foregroundColor(Theme.secondary)
+            }
+            .padding(.leading, 22)
+            .padding(.top, 18)
+        }
+        .frame(width: Self.panel.width, height: Self.panel.height)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.07), lineWidth: 1))
+    }
+
+    /// The strip at the right edge, widening into the list.
+    private var strip: some View {
+        let eased = 1 - pow(1 - open, 3)
+        let width = Metrics.strip + (Metrics.listWidth - Metrics.strip) * eased
+        return ZStack(alignment: .topLeading) {
+            Slab(width: width, height: ReadmeShots.listHeight)
+            DemoList(closed: width < 150, time: time)
+                .frame(width: width, alignment: .leading).clipped()
+        }
+        .offset(x: Self.panel.width - Self.margin - width, y: 64)
+    }
+
+    /// The round button in the corner, the list fading in above it and settling from the button's side.
+    private var widget: some View {
+        let d = Metrics.circle
+        let button = CGPoint(x: Self.panel.width - Self.margin - d, y: Self.panel.height - Self.margin - d)
+        let p = 1 - pow(1 - open, 3)
+        return ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                Slab(width: Metrics.listWidth, height: ReadmeShots.listHeight)
+                DemoList(closed: false, time: time)
+            }
+            .scaleEffect(0.96 + 0.04 * p, anchor: .bottomTrailing)
+            .offset(y: 8 * (1 - p))
+            .opacity(min(1, open / 0.35))
+            .offset(x: button.x + d - Metrics.listWidth, y: 64)
+            ZStack {
+                Circle().fill(Theme.glassDim)
+                Circle().fill(Theme.glassSheen)
+                DemoButton(time: time)
+            }
+            .frame(width: d, height: d)
+            .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+            .offset(x: button.x, y: button.y)
+        }
+    }
+}
+
+/// The list's glass over a calm ground: its night veil, sheen, rim and shadow (no backdrop to blur).
+private struct Slab: View {
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        ZStack {
+            shape.fill(Theme.glassDim)
+            shape.fill(Theme.glassSheen)
+            shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)], startPoint: .top, endPoint: .bottom),
+                               lineWidth: 1)
+        }
+        .frame(width: width, height: height)
+        .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
     }
 }
