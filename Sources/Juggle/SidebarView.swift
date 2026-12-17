@@ -30,11 +30,10 @@ enum Theme {
     /// is pale. The dark comes from `glassDim`.
     static let glassTint = Color(hex: 0x130F22).opacity(0.65)
     /// A veil of the night colour between the glass and Juggle's own drawing (Apple's dimming layer for
-    /// clear glass over bright content). It is a plain paint over the glass, so it darkens a white page
-    /// behind as much as a dark editor: Juggle looks the same, dark, over anything, and what is behind
-    /// still shows through, blurred, in what the veil lets pass. Thick enough that the lightest page
-    /// behind it keeps every `Ink` colour above 4.5:1.
-    static let glassDim = Color(hex: 0x130F22).opacity(0.80)
+    /// glass over bright content). The glass under it is the frosted kind in its dark appearance, which is
+    /// dark already; the veil makes sure a white page behind does not turn it pale, while leaving the
+    /// glass enough of its blur and light to look like glass.
+    static let glassDim = Color(hex: 0x130F22).opacity(0.55)
 
     /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
     /// that know it); before that, its surfaces are the solid `panel` colour.
@@ -54,7 +53,7 @@ extension View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             background(shape.fill(Theme.glassDim))
-                .glassEffect(.clear.tint(Theme.glassTint), in: shape)
+                .glassEffect(.regular.tint(Theme.glassTint), in: shape)
                 .environment(\.colorScheme, .dark)
         } else {
             self
