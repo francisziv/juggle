@@ -29,11 +29,10 @@ enum Theme {
     /// tint's hue and lets the brightness of what is behind it through, so over a white page tinted glass
     /// is pale. The dark comes from `glassDim`.
     static let glassTint = Color(hex: 0x130F22).opacity(0.65)
-    /// A veil of the night colour between the glass and Juggle's own drawing (Apple's dimming layer for
-    /// glass over bright content). The glass under it is the frosted kind in its dark appearance, which is
-    /// dark already; the veil makes sure a white page behind does not turn it pale, while leaving the
-    /// glass enough of its blur and light to look like glass.
-    static let glassDim = Color(hex: 0x130F22).opacity(0.55)
+    /// A veil of the night colour under the glass: it darkens what is behind Juggle before the glass bends
+    /// and blurs it, so a white page shows through as dark as a dark editor does, while the glass itself
+    /// (its light, its edge, the tint) stays on top, untouched: the glass of a dark window, over anything.
+    static let glassDim = Color(hex: 0x130F22).opacity(0.70)
 
     /// Juggle is drawn as Liquid Glass. That exists from macOS 26 on (and in a build made with tools
     /// that know it); before that, its surfaces are the solid `panel` colour.
@@ -47,14 +46,14 @@ enum Theme {
 
 extension View {
     /// Liquid Glass in Juggle's tint behind this view, where there is such a thing (see `Theme.glassAvailable`),
-    /// darkened by `Theme.glassDim` so it is dark over light windows too. Always in its dark appearance:
+    /// laid over `Theme.glassDim` so it is dark over light windows too. Always in its dark appearance:
     /// glass otherwise follows the Mac's light or dark mode.
     @ViewBuilder func juggleGlass<S: Shape>(in shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            background(shape.fill(Theme.glassDim))
-                .glassEffect(.regular.tint(Theme.glassTint), in: shape)
+            glassEffect(.clear.tint(Theme.glassTint), in: shape)
                 .environment(\.colorScheme, .dark)
+                .background(shape.fill(Theme.glassDim))
         } else {
             self
         }
