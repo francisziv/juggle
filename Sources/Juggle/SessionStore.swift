@@ -112,9 +112,6 @@ struct Session: Identifiable, Equatable, Codable {
         return .code
     }
 
-    /// Started by the T3 Code app, which runs Claude Code inside its own window.
-    var isT3: Bool { entrypoint.lowercased().hasPrefix("t3") || appBundle == Session.t3Bundle }
-    static let t3Bundle = "com.t3tools.t3code"
     /// A chat of the ChatGPT app, or a Codex session.
     var isOpenAI: Bool { id.hasPrefix(ChatGPTWatcher.idPrefix) }
     /// Apps other than Claude that are listed too.
@@ -124,7 +121,6 @@ struct Session: Identifiable, Equatable, Codable {
     var groupName: String {
         guard kind == .code else { return kind.label }
         if Self.otherApps.contains(sourceOverride) { return sourceOverride }
-        if isT3 { return "T3 Code" }
         return isEditor ? sourceLabel : kind.label
     }
 
@@ -1579,11 +1575,6 @@ final class SessionStore: ObservableObject {
                     self?.run("/usr/bin/open", [url])
                 }
             }
-            return
-        }
-        if s.isT3, NSWorkspace.shared.urlForApplication(withBundleIdentifier: Session.t3Bundle) != nil {
-            // It lives in the T3 Code app: go there (it has no link we know that opens one session).
-            run("/usr/bin/open", ["-b", Session.t3Bundle])
             return
         }
         // A terminal session. If it's still open, bring its terminal forward.
