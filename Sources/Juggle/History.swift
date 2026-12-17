@@ -20,16 +20,17 @@ struct ScannedSession {
 
 /// Which account each place belongs to, by the name shown in the list (the account's email address).
 struct AccountBook {
-    /// Claude Code config folder (~/.claude, ~/.claude-work, …) → account.
+    /// Claude Code config folder (by real path, whatever it is called) → account.
     var byConfigDir: [String: String] = [:]
     /// Claude desktop app data folder (one per copy of the app) → account.
     var byDataDir: [String: String] = [:]
 }
 
-/// Lists the sessions of the last 24 hours from what Claude already keeps on this Mac:
+/// Lists sessions from what Claude already keeps on this Mac, in every profile `Profiles` knows (those of the
+/// last 24 hours, and running ones however old):
 /// - Claude Code transcripts: <config folder>/projects/<project>/<session id>.jsonl
 /// - the Claude desktop app's records of its Code and Cowork sessions:
-///   ~/Library/Application Support/Claude*/{claude-code-sessions,local-agent-mode-sessions}/<account>/<org>/local_*.json
+///   <data folder>/{claude-code-sessions,local-agent-mode-sessions}/<account>/<org>/local_*.json
 /// Titles are the ones Claude wrote there. Nothing is changed in these files, and whole transcripts are never read:
 /// only the first and last part of each, and only when the file changed.
 final class HistoryScanner {
@@ -49,7 +50,8 @@ final class HistoryScanner {
     }
 
     /// Something just happened in a session (a hook fired): look again shortly, once.
-    func rescanSoon(after delay: TimeInterval = 2) {
+    func rescanSoon(after requested: TimeInterval = 2) {
+        let delay = max(requested, 1 - Date().timeIntervalSince(lastScanEnd))
         let due = Date().addingTimeInterval(delay)
         // One pending look at a time, the sooner one winning.
         if soon != nil, let soonDue, soonDue <= due { return }
@@ -65,11 +67,27 @@ final class HistoryScanner {
     }
     private var soonDue: Date?
 
+    /// One look at a time, and a second between the end of one and the start of the next: changes come in
+    /// bursts, and each look reads every profile.
+    private var scanning = false
+    private var scanAgain = false
+    private var lastScanEnd = Date.distantPast
+
     private func scan() {
+        guard !scanning else { scanAgain = true; return }
+        scanning = true
         queue.async { [weak self] in
             guard let self else { return }
             let (found, book) = self.collect()
-            DispatchQueue.main.async { self.onResult?(found, book) }
+            DispatchQueue.main.async {
+                self.scanning = false
+                self.lastScanEnd = Date()
+                self.onResult?(found, book)
+                if self.scanAgain {
+                    self.scanAgain = false
+                    self.rescanSoon(after: 0)
+                }
+            }
         }
     }
 
@@ -80,11 +98,6 @@ final class HistoryScanner {
 
     /// Data folders of the Claude desktop app, by real path: every one Juggle has seen in use.
     private static func desktopDataDirs() -> [String] { Profiles.shared.desktopFolders() }
-
-    private static func isDirectory(_ path: String) -> Bool {
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
-    }
 
     // MARK: - One scan
 
@@ -103,7 +116,7 @@ final class HistoryScanner {
     }
 
     private func collect() -> ([ScannedSession], AccountBook) {
-        Profiles.shared.lookAtRunning()
+        Profiles.shared.lookAtRunningIfDue()
         let cutoff = Date().addingTimeInterval(-SessionStore.window)
         var known: [Account] = []
         var dirAccount: [String: Account] = [:]
@@ -123,7 +136,7 @@ final class HistoryScanner {
             for file in Self.children(of: URL(fileURLWithPath: dir).appendingPathComponent("sessions"))
             where file.pathExtension == "json" {
                 guard let record = Self.json(file), let id = record["sessionId"] as? String,
-                      let pid = (record["pid"] as? NSNumber)?.int32Value, kill(pid, 0) == 0 else { continue }
+                      let pid = (record["pid"] as? NSNumber)?.int32Value, Profiles.runsClaudeCode(pid) else { continue }
                 running.insert(id)
                 if record["status"] as? String == "busy" { busy.insert(id) }
             }

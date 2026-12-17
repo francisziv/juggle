@@ -51,7 +51,7 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
         if let area { removeTrackingArea(area) }
         let a = NSTrackingArea(
             rect: bounds.insetBy(dx: hoverInset, dy: hoverInset),
-            options: [.mouseEnteredAndExited, .activeAlways],
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -630,6 +630,7 @@ final class PanelController: ObservableObject {
         let sizes = store.groupSizes, loose = store.looseCount
         var rest = Metrics.header + Metrics.search + Metrics.bottom
         if store.desktopNeedsPermission { rest += Metrics.cardTop + Metrics.card }
+        if store.sharedFolder != nil { rest += Metrics.cardTop + Metrics.card }
         var scroll = Metrics.sessionsHeight(sizes, loose: loose, room: room - rest)
         let waiting = store.sessions.filter { $0.status == .waiting }.map { ($0.id, rowTop(of: $0.id)) }
         func hidden(_ top: CGFloat?) -> Bool { top.map { $0 + Metrics.row > scroll } ?? true }
@@ -1098,7 +1099,9 @@ enum Metrics {
     static let searchField: CGFloat = 32
     /// The search box and the gap under it.
     static let search: CGFloat = searchField + 4
-    static let groupLabel: CGFloat = 26
+    /// A group's header: taller than its text, which sits at its foot, so a label is nearer its own rows
+    /// than the rows above it (25.5 pt of air above, 14 below, rows 19.5 apart) and reads as theirs.
+    static let groupLabel: CGFloat = 32
     static let row: CGFloat = 48
     /// Corner radius of what lies on the list (a row's plate, the search box, a card): half a row, so a
     /// plate's ends run round its symbol at the same distance all the way (`inner` + half a `symbol`).

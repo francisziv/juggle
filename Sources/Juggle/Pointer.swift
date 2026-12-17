@@ -27,6 +27,26 @@ enum Pointer {
         if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { modifiersChanged(); return $0 }) {
             watch.append(local)
         }
+        // A drag whose view went away before it ended (a pop-up timed out, the widget was hidden) never says
+        // it let go: the button coming up does, wherever the mouse is.
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp, handler: { _ in mouseUp() }) {
+            watch.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp, handler: { mouseUp(); return $0 }) {
+            watch.append(local)
+        }
+    }
+
+    private static func mouseUp() {
+        guard held != nil else { return }
+        // (After the view's own end of the drag, if it had one.)
+        DispatchQueue.main.async { if held != nil { letGo() } }
+    }
+
+    /// Whether the mouse is over one of Juggle's windows: away from them, the pointer is another app's.
+    private static var mouseOverJuggle: Bool {
+        let mouse = NSEvent.mouseLocation
+        return NSApp.windows.contains { $0.isVisible && $0.frame.contains(mouse) }
     }
 
     static func entered(_ area: UUID, _ cursor: NSCursor, menu: Bool) {
@@ -38,7 +58,7 @@ enum Pointer {
         // (The area the mouse went on to may have said so first.)
         guard over?.area == area else { return }
         over = nil
-        if held == nil { NSCursor.arrow.set() }
+        if held == nil, mouseOverJuggle { NSCursor.arrow.set() }
     }
 
     /// A drag begins, or its pointer changes while it goes on.
@@ -49,14 +69,13 @@ enum Pointer {
 
     static func letGo() {
         held = nil
-        if over != nil { show() } else { NSCursor.arrow.set() }
+        if over != nil { show() } else if mouseOverJuggle { NSCursor.arrow.set() }
     }
 
     private static func modifiersChanged() {
         guard over != nil, held == nil else { return }
         // (A view that went away under the mouse, as the list closed, never heard that it left.)
-        let mouse = NSEvent.mouseLocation
-        guard NSApp.windows.contains(where: { $0.isVisible && $0.frame.contains(mouse) }) else {
+        guard mouseOverJuggle else {
             over = nil
             return
         }
@@ -91,12 +110,15 @@ private struct PointerArea: ViewModifier {
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
-        content.onContinuousHover { phase in
-            switch phase {
-            case .active: Pointer.entered(id, cursor, menu: menu)
-            case .ended: Pointer.left(id)
+        content
+            .onContinuousHover { phase in
+                switch phase {
+                case .active: Pointer.entered(id, cursor, menu: menu)
+                case .ended: Pointer.left(id)
+                }
             }
-        }
+            // (A view taken away under a still mouse, as a row that closes, hears no "ended".)
+            .onDisappear { Pointer.left(id) }
     }
 }
 

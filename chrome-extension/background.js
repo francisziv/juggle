@@ -47,7 +47,19 @@ function postOpenSoon() {
   openWork = setTimeout(postOpen, 250);
 }
 
+// Each Chrome profile runs its own copy of this extension and sees only its own tabs: Juggle keeps one list
+// per copy, told apart by an id made once and kept.
+async function instanceID() {
+  const { instance } = await chrome.storage.local.get("instance");
+  if (typeof instance === "string" && instance) return instance;
+  const made = crypto.randomUUID();
+  await chrome.storage.local.set({ instance: made });
+  return made;
+}
+
 async function postOpen() {
+  // (When the tabs were read: a report that arrives after a newer one is old news.)
+  const takenAt = Date.now();
   const tabs = await chrome.tabs.query({ url: "https://claude.ai/*" });
   const chats = new Set();
   const code = new Set();
@@ -60,7 +72,7 @@ async function postOpen() {
     if (session) code.add(session[1]);
   }
   post({ hook_event_name: "ExternalOpen", source: "Chrome", chats: [...chats], code: [...code],
-         extension_version: chrome.runtime.getManifest().version });
+         instance: await instanceID(), taken_at: takenAt, extension_version: chrome.runtime.getManifest().version });
 }
 
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {

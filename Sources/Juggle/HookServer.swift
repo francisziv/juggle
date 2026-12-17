@@ -6,19 +6,25 @@ import Network
 /// extension send it, while a web page can't (browsers block custom headers to another origin unless the
 /// server allows them, and this one never does).
 final class HookServer {
-    private let listener: NWListener
+    private var listener: NWListener
+    private let port: UInt16
     private let onEvent: (Data, [String: String]) -> Void
     private let queue = DispatchQueue(label: "Juggle.HookServer")
 
     init(port: UInt16, onEvent: @escaping (Data, [String: String]) -> Void) throws {
+        self.port = port
+        listener = try Self.makeListener(port: port)
+        self.onEvent = onEvent
+    }
+
+    private static func makeListener(port: UInt16) throws -> NWListener {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         params.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"),
-            port: NWEndpoint.Port(rawValue: port)!
+            port: NWEndpoint.Port(rawValue: port) ?? .any
         )
-        listener = try NWListener(using: params)
-        self.onEvent = onEvent
+        return try NWListener(using: params)
     }
 
     func start() {
@@ -27,12 +33,24 @@ final class HookServer {
             connection.start(queue: self.queue)
             self.receive(on: connection, buffer: Data())
         }
-        listener.stateUpdateHandler = { state in
-            if case .failed(let error) = state {
-                NSLog("Juggle: server failed: \(error)")
-            }
+        listener.stateUpdateHandler = { [weak self] state in
+            guard case .failed(let error) = state else { return }
+            // (The port still held by a Juggle that is quitting, say: without the server no hook is heard,
+            // so it tries again until it can listen.)
+            NSLog("Juggle: server failed: \(error); trying again")
+            self?.queue.asyncAfter(deadline: .now() + 2) { self?.restart() }
         }
         listener.start(queue: queue)
+    }
+
+    private func restart() {
+        listener.cancel()
+        guard let fresh = try? Self.makeListener(port: port) else {
+            queue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.restart() }
+            return
+        }
+        listener = fresh
+        start()
     }
 
     private func receive(on connection: NWConnection, buffer: Data) {

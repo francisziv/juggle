@@ -16,7 +16,7 @@ final class FolderWatch {
     /// that changed what is watched (a change made before the watch began is then not seen by it).
     @discardableResult
     func watch(_ folders: [String]) -> Bool {
-        let existing = folders.filter { FileManager.default.fileExists(atPath: $0) }.sorted()
+        let existing = Set(folders).filter { FileManager.default.fileExists(atPath: $0) }.sorted()
         guard existing != paths else { return false }
         stop()
         paths = existing

@@ -61,7 +61,6 @@ final class Profiles {
     var defaultCLI: String { Self.real(cliDefaultPath) }
 
     static var defaultDesktopPath: String { shared.desktopDefaultPath }
-    static var defaultCLIPath: String { shared.cliDefaultPath }
 
     /// The folder a path reaches, links followed.
     static func real(_ path: String) -> String {
@@ -104,8 +103,9 @@ final class Profiles {
         let before = entries[key]
         var entry = before ?? Entry(kind: kind, real: real, path: path, lastSeen: now)
         entry.path = path
-        // (Written down at most once an hour per folder: "seen" is a matter of days.)
-        let changed = before == nil || before?.path != path || now.timeIntervalSince(before?.lastSeen ?? .distantPast) > 3600
+        // (Written down when new and at most once an hour after: "seen" is a matter of days. Two links to one
+        // folder in use at once take turns as its path; that alone is not worth a write.)
+        let changed = before == nil || now.timeIntervalSince(before?.lastSeen ?? .distantPast) > 3600
         if changed { entry.lastSeen = now }
         entries[key] = entry
         lock.unlock()
@@ -115,15 +115,47 @@ final class Profiles {
 
     /// Looks at what runs right now: each copy of the desktop app and each `claude` process.
     func lookAtRunning() {
+        lastLook = Date()
         var running: [RunningProcess] = []
         let copies = Set(NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID).map(\.processIdentifier))
         for pid in Self.allPIDs() {
             let isCopy = copies.contains(pid)
-            guard let exe = Self.executable(of: pid), isCopy || (exe as NSString).lastPathComponent == "claude",
+            guard let exe = Self.executable(of: pid), isCopy || Self.mayBeClaudeCode(executable: exe),
                   let process = Self.arguments(of: pid) else { continue }
             running.append(RunningProcess(executable: exe, arguments: process.args, environment: process.env, isDesktopApp: isCopy))
         }
         saw(running)
+    }
+
+    /// The same, at most once a minute (each look reads every process on the Mac).
+    func lookAtRunningIfDue() {
+        if let lastLook, Date().timeIntervalSince(lastLook) < 55 { return }
+        lookAtRunning()
+    }
+    private var lastLook: Date?
+
+    /// Whether a process is Claude Code: the native install runs a binary named after its version from
+    /// …/claude/versions/ through a link called `claude`; an npm install runs node with the package's script;
+    /// the desktop app runs its own `claude`.
+    static func isClaudeCode(executable: String, arguments: [String]) -> Bool {
+        let name = (executable as NSString).lastPathComponent
+        if name == "claude" || executable.contains("/claude/versions/") { return true }
+        if let first = arguments.first, (first as NSString).lastPathComponent == "claude" { return true }
+        return arguments.prefix(3).contains { $0.contains("@anthropic-ai/claude-code") }
+    }
+
+    /// Worth reading the arguments of (they say the rest).
+    private static func mayBeClaudeCode(executable: String) -> Bool {
+        let name = (executable as NSString).lastPathComponent
+        return name == "claude" || executable.contains("/claude/versions/") || name == "node" || name == "bun"
+    }
+
+    /// Whether this process runs now and is Claude Code: a session file left behind by a crash can name a
+    /// process number that something else uses by now.
+    static func runsClaudeCode(_ pid: pid_t) -> Bool {
+        guard pid > 0, kill(pid, 0) == 0, let exe = executable(of: pid) else { return false }
+        if isClaudeCode(executable: exe, arguments: []) { return true }
+        return arguments(of: pid).map { isClaudeCode(executable: exe, arguments: $0.args) } ?? false
     }
 
     /// Learns the profiles these processes use: a desktop copy's data folder, a `claude`'s config folder.
@@ -131,7 +163,7 @@ final class Profiles {
         for p in running {
             if p.isDesktopApp {
                 saw(.desktop, Self.dataFolder(arguments: p.arguments) ?? desktopDefaultPath)
-            } else if (p.executable as NSString).lastPathComponent == "claude" {
+            } else if Self.isClaudeCode(executable: p.executable, arguments: p.arguments) {
                 saw(.cli, p.environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? cliDefaultPath)
             }
         }
@@ -221,11 +253,6 @@ final class Profiles {
     }
 
     // MARK: - Processes
-
-    /// The data folder a copy of the desktop app was started on, as written (a link name, say).
-    static func launchPath(ofPID pid: pid_t) -> String {
-        arguments(of: pid).flatMap { dataFolder(arguments: $0.args) } ?? defaultDesktopPath
-    }
 
     /// A process's arguments and environment (only readable for the user's own processes).
     static func arguments(of pid: pid_t) -> (args: [String], env: [String: String])? {

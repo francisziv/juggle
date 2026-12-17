@@ -11,8 +11,17 @@ final class DesktopWatcher {
     static let bundleID = "com.anthropic.claudefordesktop"
     /// The data folder a running copy of the Claude app uses, links followed (see `Profiles`). A second copy
     /// (another account) is started with --user-data-dir=<folder>; without it, the app uses its default folder.
-    static func dataDir(ofPID pid: pid_t) -> String {
-        Profiles.shared.saw(.desktop, Profiles.launchPath(ofPID: pid))
+    /// Nil when the copy's arguments can't be read (it is quitting): not taken for the default folder.
+    static func dataDir(ofPID pid: pid_t) -> String? {
+        guard let args = Profiles.arguments(of: pid)?.args else { return nil }
+        return Profiles.shared.saw(.desktop, Profiles.dataFolder(arguments: args) ?? Profiles.defaultDesktopPath)
+    }
+
+    /// The data folders of the copies running now (one per copy that can be read).
+    static func runningCopyFolders() -> [String] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { !$0.isTerminated }
+            .compactMap { dataDir(ofPID: $0.processIdentifier) }
     }
 
     private weak var store: SessionStore?
@@ -37,6 +46,8 @@ final class DesktopWatcher {
     /// trips to that app, and the list has to keep moving meanwhile.
     private let reader = DispatchQueue(label: "Juggle.DesktopWatcher", qos: .utility)
     private var reading = false
+    /// Per copy: how many of its windows had no page at the reading before.
+    private var weblessBefore: [pid_t: Int] = [:]
     private var readAgain = false
     private var enabled = false
     private var permissionWait: Timer?
@@ -158,11 +169,13 @@ final class DesktopWatcher {
 
         let callback: AXObserverCallback = { _, _, notification, refcon in
             guard let refcon else { return }
-            // A window opened, closed, or moved to another session: read it again right away. Text changing
-            // as Claude writes comes many times a second: a reading a moment later covers it.
+            // A window came forward, moved to another session or finished loading: read it again right away.
+            // Text changing as Claude writes, and the page's parts coming and going, arrive many times a
+            // second: a reading a moment later covers them.
             let name = notification as String
-            let busy = name == (kAXValueChangedNotification as String) || name == "AXLiveRegionChanged"
-            Unmanaged<DesktopWatcher>.fromOpaque(refcon).takeUnretainedValue().scheduleScan(after: busy ? 1.5 : 0.3)
+            let quick = name == (kAXFocusedWindowChangedNotification as String) || name == (kAXTitleChangedNotification as String)
+                || name == "AXLoadComplete"
+            Unmanaged<DesktopWatcher>.fromOpaque(refcon).takeUnretainedValue().scheduleScan(after: quick ? 0.3 : 1.5)
         }
         var obs: AXObserver?
         guard AXObserverCreate(pid, callback, &obs) == .success, let obs else { return }
@@ -173,7 +186,7 @@ final class DesktopWatcher {
         ]
         for n in notifications { AXObserverAddNotification(obs, element, n as CFString, refcon) }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
-        attached[pid] = (obs, element, Self.dataDir(ofPID: pid))
+        attached[pid] = (obs, element, Self.dataDir(ofPID: pid) ?? "")
     }
 
     private func detach(pid: pid_t) {
@@ -223,9 +236,9 @@ final class DesktopWatcher {
         scheduleScan()
     }
 
-    /// The account learned for a running copy on this data folder, when it is known.
-    func accountOfCopy(usingFolder folder: String) -> String? {
-        attached.first { $0.value.dataDir == folder }.flatMap { accountOfCopy[$0.key] }
+    /// The accounts learned for the running copies on this data folder (usually one copy, one account).
+    func accountsOfCopies(usingFolder folder: String) -> [String] {
+        attached.filter { $0.value.dataDir == folder }.compactMap { accountOfCopy[$0.key] }
     }
 
     /// The account of the copy that showed this session, when it is known.
@@ -259,10 +272,13 @@ final class DesktopWatcher {
 
     // MARK: - Reading the open chat
 
-    /// Many change events arrive while text streams in; read the window at most every 1.5 seconds.
+    /// Many change events arrive while text streams in: one reading pending at a time, and a second
+    /// between the end of one and the start of the next (each walks every window of every copy).
     private var scanDue: Date?
+    private var lastScanEnd = Date.distantPast
 
-    private func scheduleScan(after delay: TimeInterval = 1.5) {
+    private func scheduleScan(after requested: TimeInterval = 1.5) {
+        let delay = max(requested, 1 - Date().timeIntervalSince(lastScanEnd))
         let due = Date().addingTimeInterval(delay)
         // One reading pending at a time, the sooner one winning.
         if scanWork != nil, let scanDue, scanDue <= due { return }
@@ -309,6 +325,8 @@ final class DesktopWatcher {
             var readings: [Reading] = []
             // How many windows each copy has, when its list of windows could be read.
             var windowCounts: [pid_t: Int] = [:]
+            // How many of them had no page to read.
+            var webless: [pid_t: Int] = [:]
             for app in apps {
                 if ask.contains(app.pid) {
                     AXUIElementSetAttributeValue(app.element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
@@ -316,22 +334,32 @@ final class DesktopWatcher {
                 let focused = self.element(app.element, kAXFocusedWindowAttribute)
                 if let all = self.value(app.element, kAXWindowsAttribute) as? [AXUIElement] { windowCounts[app.pid] = all.count }
                 for window in self.windows(of: app.element) {
-                    if let r = self.read(window, pid: app.pid, focused: focused.map { CFEqual($0, window) } ?? false) { readings.append(r) }
+                    if let r = self.read(window, pid: app.pid, focused: focused.map { CFEqual($0, window) } ?? false) {
+                        readings.append(r)
+                    } else {
+                        webless[app.pid, default: 0] += 1
+                    }
                 }
             }
-            DispatchQueue.main.async { self.finishScan(readings, windowCounts: windowCounts) }
+            DispatchQueue.main.async { self.finishScan(readings, windowCounts: windowCounts, webless: webless) }
         }
     }
 
-    private func finishScan(_ readings: [Reading], windowCounts: [pid_t: Int]) {
+    private func finishScan(_ readings: [Reading], windowCounts: [pid_t: Int], webless: [pid_t: Int]) {
         reading = false
+        lastScanEnd = Date()
         guard enabled else { return }
         // What each copy's windows show, from a copy read in full only: a window still loading shows
         // nothing yet, and must not count as closed.
         for (pid, count) in windowCounts where attached[pid] != nil {
             let mine = readings.filter { $0.pid == pid }
-            // (A page whose address didn't come with the answer is not known to show nothing.)
-            guard mine.count == count, mine.allSatisfy({ $0.url != nil }) else { continue }
+            // (A page whose address didn't come with the answer is not known to show nothing. A window with
+            // no page at all is one still loading, or, if it stays so two readings running, one that has
+            // none: an About window, say.)
+            let pageless = webless[pid] ?? 0
+            defer { weblessBefore[pid] = pageless }
+            guard mine.count + pageless == count, pageless == 0 || weblessBefore[pid] == pageless,
+                  mine.allSatisfy({ $0.url != nil }) else { continue }
             let now = Set(mine.compactMap { r in sessionKey(from: r.url).map { "desktop-\($0.id)" } })
             // A session that left the windows is told about afresh if one shows it again (its row went).
             for key in (shownBy[pid] ?? []).subtracting(now) { lastKeys[String(key.dropFirst("desktop-".count))] = nil }

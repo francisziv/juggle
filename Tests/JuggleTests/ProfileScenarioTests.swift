@@ -92,15 +92,17 @@ final class ProfileScenarioTests: XCTestCase {
         try link(support + "/Claude-Second", to: ws)
         let p = profiles()
         p.saw([copy(support + "/Claude-Second")])
-        XCTAssertEqual(p.desktopFolders().filter { $0 == real(ws) }.count, 1)
-        XCTAssertFalse(p.desktopFolders().contains(support + "/Claude-Second"))
-        XCTAssertEqual(p.launchPath(ofDesktop: real(ws)), support + "/Claude-Second")
+        XCTAssertEqual(p.desktopFolders().filter { $0 != p.defaultDesktop }, [real(ws)], "the link and its folder are one profile")
+        XCTAssertEqual(p.launchPath(ofDesktop: real(ws)), support + "/Claude-Second", "started again the way it was")
     }
 
     func testSameFolderOpenedTwice() throws {
         let x = try desktopFolder(support + "/Claude-x")
         let y = try desktopFolder(support + "/Claude-y")
-        XCTAssertEqual(Profiles.sharedFolders([x, x]), [real(x)])
+        try link(support + "/Claude-x-link", to: x)
+        // The same folder reached by a link, a trailing slash or "..": still one folder, shared.
+        XCTAssertEqual(Profiles.sharedFolders([support + "/Claude-x-link", x + "/"]), [real(x)])
+        XCTAssertEqual(Profiles.sharedFolders([support + "/Claude-y/../Claude-x", x]), [real(x)])
         XCTAssertEqual(Profiles.sharedFolders([x, y]), [])
     }
 
@@ -126,10 +128,11 @@ final class ProfileScenarioTests: XCTestCase {
     func testCLIFolderOutsideDotClaude() throws {
         try cliFolder(home + "/.claude")
         let cfg = try cliFolder(home + "/work/claude config")
+        let other = try cliFolder(home + "/work/not claude's")
         let p = profiles()
         XCTAssertEqual(p.cliFolders(), [real(home + "/.claude")])
-        p.saw([claude(configDir: cfg), claude(configDir: nil), claude(configDir: cfg, executable: "/usr/bin/notclaude")])
-        XCTAssertEqual(Set(p.cliFolders()), [real(home + "/.claude"), real(cfg)])
+        p.saw([claude(configDir: cfg), claude(configDir: nil), claude(configDir: other, executable: "/usr/bin/notclaude")])
+        XCTAssertEqual(Set(p.cliFolders()), [real(home + "/.claude"), real(cfg)], "a process that isn't Claude Code says nothing")
         XCTAssertEqual(p.accountFiles(ofConfigDir: real(cfg)), [real(cfg) + "/.claude.json"], "its account is in it")
     }
 
@@ -189,5 +192,33 @@ final class ProcArgsTests: XCTestCase {
         XCTAssertNil(Profiles.parseProcArgs(record(argc: -1, ["/bin/x", "x"])), "a negative count")
         XCTAssertNil(Profiles.parseProcArgs(record(argc: 5, ["/bin/x", "x"])), "fewer arguments than counted")
         XCTAssertEqual(Profiles.parseProcArgs(record(argc: 0, ["/bin/x"]))?.args, [])
+    }
+}
+
+/// Telling Claude Code from other processes, however it was installed.
+final class ClaudeCodeProcessTests: XCTestCase {
+    func testInstalls() {
+        // Native install: a link named claude to a binary named after its version.
+        XCTAssertTrue(Profiles.isClaudeCode(executable: "/Users/a/.local/share/claude/versions/2.1.351", arguments: ["claude"]))
+        XCTAssertTrue(Profiles.isClaudeCode(executable: "/Users/a/.local/share/claude/versions/2.1.351", arguments: []))
+        // The desktop app's own.
+        XCTAssertTrue(Profiles.isClaudeCode(executable: "/x/claude-code-fixed/a/claude.app/Contents/MacOS/claude", arguments: []))
+        // npm.
+        XCTAssertTrue(Profiles.isClaudeCode(executable: "/opt/homebrew/bin/node",
+                                            arguments: ["node", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"]))
+        // Started through a link named claude.
+        XCTAssertTrue(Profiles.isClaudeCode(executable: "/bin/sleep", arguments: ["/tmp/bin/claude", "600"]))
+    }
+
+    func testOthers() {
+        XCTAssertFalse(Profiles.isClaudeCode(executable: "/bin/zsh", arguments: ["-zsh"]))
+        XCTAssertFalse(Profiles.isClaudeCode(executable: "/opt/homebrew/bin/node", arguments: ["node", "server.js"]))
+        XCTAssertFalse(Profiles.isClaudeCode(executable: "/Applications/Claude.app/Contents/MacOS/Claude", arguments: ["Claude"]))
+        XCTAssertFalse(Profiles.isClaudeCode(executable: "/usr/bin/notclaude", arguments: ["notclaude"]))
+    }
+
+    func testThisProcessIsNot() {
+        XCTAssertFalse(Profiles.runsClaudeCode(getpid()))
+        XCTAssertFalse(Profiles.runsClaudeCode(0))
     }
 }

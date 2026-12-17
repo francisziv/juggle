@@ -382,7 +382,7 @@ struct SessionList: View {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 18, weight: .medium))
                             }
-                            Text(store.query.isEmpty ? "No sessions in the last 24 hours" : "No results found")
+                            Text(store.query.isEmpty ? "No open Claude sessions" : "No results found")
                                 .font(.system(size: 12))
                         }
                         .ink(.quiet)
@@ -437,15 +437,15 @@ struct SessionList: View {
 
             if let folder = store.sharedFolder {
                 let name = (folder as NSString).lastPathComponent
-                PermissionCard(bare: compact, symbol: "person.2", title: "Two Claude windows share one folder",
-                               detail: "\u{201C}\(name)\u{201D} \u{00B7} one login for both", button: "OK") {
-                    store.acknowledgeSharedFolder()
+                // (Information, not a session that needs you: drawn quiet, violet stays for that.)
+                PermissionCard(bare: compact, symbol: "person.2", tint: .quiet, title: "Two Claude apps, one login",
+                               detail: "In \u{201C}\(name)\u{201D}", button: "Fix\u{2026}") {
+                    Self.explainSharedFolder(folder, then: store.acknowledgeSharedFolder)
                 }
-                .help("Both copies of the Claude app use \(folder), so they share one login: signing in to another "
-                      + "account in either one changes it for both the next time they start. Give each account its "
-                      + "own folder (open -n -a Claude --args --user-data-dir=<folder>).")
+                .help("Both copies of Claude use \(folder)")
                 .padding(.horizontal, Metrics.gutter)
                 .padding(.top, Metrics.cardTop)
+                .transition(PanelController.reduceMotion ? .opacity : .collapse)
             }
         }
         .padding(.bottom, Metrics.bottom)
@@ -491,6 +491,33 @@ struct SessionList: View {
         .overlay(DragHandle(onDrag: { controller.listDragChanged() }, onEnd: { controller.listDragEnded() })
             .pointer(.openHand, menu: true)
             .help("Drag to move Juggle"))
+    }
+
+    /// What sharing a folder means, and the way out: the command that starts a copy on a folder of its own.
+    static func explainSharedFolder(_ folder: String, then dontShowAgain: () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Two copies of Claude share one folder"
+        alert.informativeText = "Both use \(folder), so they share one login: signing in to another account in "
+            + "either one changes it for both the next time they start.\n\nTo keep an account apart, quit one copy "
+            + "and start it on a folder of its own with the command below (Copy Command puts it on the clipboard)."
+        let command = "open -n -a Claude --args --user-data-dir=\"$HOME/Library/Application Support/Claude-2\""
+        let field = NSTextField(labelWithString: command)
+        field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        field.isSelectable = true
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Copy Command")
+        alert.addButton(withTitle: "Don\u{2019}t Show Again")
+        alert.addButton(withTitle: "Cancel")
+        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+        case .alertSecondButtonReturn:
+            dontShowAgain()
+        default:
+            break
+        }
     }
 }
 
@@ -596,10 +623,6 @@ struct GroupHeader: View {
                     .animation(.easeOut(duration: 0.15), value: folded)
                     .opacity(bare ? 0 : hovering ? 1 : 0.62)
                     .frame(width: Metrics.symbol)
-                    // Closed to a strip, an arrow would say "scroll". There a group is a short line
-                    // between icons, and a folded one three dots in the colour of what is going on inside.
-                    // (Raised a little: centred in the air between the icons above and below it.)
-                    .overlay { stripSign.offset(y: -2).opacity(bare ? 1 : 0) }
                 label
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -622,8 +645,14 @@ struct GroupHeader: View {
             }
             .foregroundColor(hovering ? .white : Theme.chipText)
             .padding(.horizontal, Metrics.inner)
-            .padding(.bottom, 4)
+            .padding(.bottom, 3)
             .frame(maxWidth: .infinity, minHeight: Metrics.groupLabel, maxHeight: Metrics.groupLabel, alignment: .bottomLeading)
+            // Closed to a strip, an arrow would say "scroll". There a group is a short line between icons, and
+            // a folded one three dots in the colour of what is going on inside: in the icons' column, centred
+            // in the header, which is the middle of the air between the icons above and below it.
+            .overlay(alignment: .leading) {
+                stripSign.frame(width: Metrics.symbol).padding(.leading, Metrics.inner).opacity(bare ? 1 : 0)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -644,7 +673,7 @@ struct GroupHeader: View {
         guard parts.count > 1 else { return source }
         let account = Text("  " + parts.dropFirst().joined(separator: " · "))
             .font(.system(size: 11, weight: .regular))
-            .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.5))
+            .foregroundColor(Theme.chipText.opacity(hovering ? 0.8 : 0.55))
         return source + account
     }
 
@@ -1641,6 +1670,8 @@ struct PermissionCard: View {
     /// Only the icon will show (side strip, closed): no plate behind it.
     var bare = false
     var symbol = "hand.raised"
+    /// The symbol's colour: violet when it asks something of you.
+    var tint: Ink = .needsYou
     var title = "Allow watching the Claude app"
     var detail = "Turn on Juggle in Accessibility"
     var button = "Open"
@@ -1651,7 +1682,7 @@ struct PermissionCard: View {
             Tile().overlay(
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(Ink.needsYou.colour)
+                    .foregroundColor(tint.colour)
             )
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1676,7 +1707,10 @@ struct PermissionCard: View {
             }
             .buttonStyle(.plain)
             .pointer(.pointingHand, menu: true)
+            .accessibilityLabel(Text(button.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2026}"))))
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(title))
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)
         .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))

@@ -38,19 +38,24 @@ class Juggle:
         for sub in ("projects", "sessions"):
             os.makedirs(os.path.join(self.claude, sub))
         self.state = os.path.join(self.home, "Library/Application Support/Juggle/state.json")
-        self.port = free_port()
         self.children = []
+        self.log = os.path.join(self.home, "juggle.log")
+        self.port = free_port()
         env = dict(os.environ, JUGGLE_HOME=self.home, JUGGLE_PORT=str(self.port))
-        self.app = subprocess.Popen([BINARY], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 15
-        while time.time() < deadline:
+        with open(self.log, "w") as log:
+            self.app = subprocess.Popen([BINARY], env=env, stdout=log, stderr=log)
+        deadline = time.time() + 20
+        while time.time() < deadline and self.app.poll() is None:
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
                 return
             except OSError:
                 time.sleep(0.1)
+        with open(self.log) as f:
+            output = f.read()[-2000:]
+        code = self.app.poll()
         self.stop()
-        raise SystemExit("Juggle did not start listening on its port")
+        raise SystemExit(f"Juggle did not start listening on port {self.port} (exit code {code}):\n{output}")
 
     def stop(self):
         for c in self.children:
@@ -92,7 +97,12 @@ class Juggle:
 
     def running_claude(self, session_id, first_message="e2e", cwd="/tmp/juggle-e2e"):
         """A process standing in for a running `claude`, with the files Claude Code keeps for it."""
-        child = subprocess.Popen(["/bin/sleep", "600"])
+        # (A link named `claude`: Juggle checks that a session's process is Claude Code, by its name.)
+        link = os.path.join(self.home, "bin", "claude")
+        if not os.path.exists(link):
+            os.makedirs(os.path.dirname(link), exist_ok=True)
+            os.symlink("/bin/sleep", link)
+        child = subprocess.Popen([link, "600"])
         self.children.append(child)
         project = os.path.join(self.claude, "projects", cwd.replace("/", "-"))
         os.makedirs(project, exist_ok=True)
@@ -148,6 +158,32 @@ def test_chat_tabs_follow_the_extension(j):
     j.wait_for("a chat open in a tab is listed", lambda r: any("e2e-chat-1" in k for k in r))
     j.post({"hook_event_name": "ExternalOpen", "chats": [], "code": [], "extension_version": "e2e"})
     j.wait_for("it leaves when its tab closes", lambda r: not any("e2e-chat-1" in k for k in r))
+
+
+def test_a_chat_closed_and_opened_again_is_listed_again(j):
+    def tabs(*chats):
+        return {"hook_event_name": "ExternalOpen", "chats": list(chats), "code": [], "extension_version": "e2e"}
+    j.post(tabs("e2e-chat-2"))
+    j.wait_for("listed", lambda r: "web-e2e-chat-2" in r)
+    j.post(tabs())
+    j.wait_for("gone with its tab", lambda r: "web-e2e-chat-2" not in r)
+    j.post(tabs("e2e-chat-2"))
+    j.wait_for("back when a tab shows it again", lambda r: "web-e2e-chat-2" in r)
+
+
+def test_two_chrome_profiles_keep_their_own_tabs(j):
+    def tabs(instance, at, *chats):
+        return {"hook_event_name": "ExternalOpen", "chats": list(chats), "code": [], "extension_version": "e2e",
+                "instance": instance, "taken_at": at}
+    j.post(tabs("profile-a", 1000, "e2e-chat-a"))
+    j.post(tabs("profile-b", 1000, "e2e-chat-b"))
+    j.wait_for("both profiles' chats are listed", lambda r: {"web-e2e-chat-a", "web-e2e-chat-b"} <= set(r))
+    j.post(tabs("profile-a", 900))  # an older report from profile A, arriving late
+    time.sleep(1.5)
+    assert "web-e2e-chat-a" in j.rows(), "a late, older report took a chat away"
+    j.post(tabs("profile-a", 2000))
+    j.wait_for("profile A's tab closed: only its chat leaves",
+               lambda r: "web-e2e-chat-a" not in r and "web-e2e-chat-b" in r)
 
 
 def test_requests_from_elsewhere_are_refused(j):
