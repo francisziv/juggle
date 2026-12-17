@@ -723,11 +723,12 @@ struct ScrollWatcher: NSViewRepresentable {
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
                 clip.animator().setBoundsOrigin(.zero)
             }
-            // Whatever became of the movement (none runs while the display sleeps), the closed strip is
-            // at its top once the closing is over.
+            // Whatever became of the movement (none runs while the display sleeps, and one that ran can
+            // leave the content a fraction of a point to the side), the closed strip is exactly at its
+            // top once the closing is over.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, self.atTop else { return }
-                if clip.bounds.origin.y != 0 { clip.setBoundsOrigin(.zero) }
+                if clip.bounds.origin != .zero { clip.setBoundsOrigin(.zero) }
                 scroll.reflectScrolledClipView(clip)
             }
         }
