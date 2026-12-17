@@ -28,45 +28,55 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
             .sink { [weak self] waiting in self?.item.button?.title = waiting > 0 ? " \(waiting)" : "" }
     }
 
-    /// The menu is put together each time it opens, so it always shows how things stand.
+    /// The menu is put together each time it opens, so it always shows how things stand. At the top, how
+    /// things stand and the two ways to keep Juggle on screen, as pictures; then the switches, each with
+    /// its symbol, in titled sections.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let waiting = store.waitingCount, working = store.thinkingCount, unseen = store.unseenCount
-        var parts: [String] = []
-        if waiting > 0 { parts.append("\(waiting) need\(waiting == 1 ? "s" : "") you") }
-        if working > 0 { parts.append("\(working) working") }
-        if unseen > 0 { parts.append("\(unseen) unseen") }
-        add(to: menu, parts.isEmpty ? "Nothing running" : parts.joined(separator: " · "))
+        menu.addItem(HostedMenuItem.make(MenuHeader(store: store), height: MenuMetrics.header))
         menu.addItem(.separator())
 
-        let show = add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget), key: "j")
+        let show = add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget),
+                       symbol: panel.widgetShown ? "eye.slash" : "eye", key: "j")
         show.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(.separator())
 
-        add(to: menu, "Show As")
-        add(to: menu, "Side Strip", #selector(showStrip)).state = panel.style == .strip ? .on : .off
-        add(to: menu, "Round Button", #selector(showButton)).state = panel.style == .button ? .on : .off
+        header(menu, "Show As")
+        menu.addItem(HostedMenuItem.make(MenuModePicker(controller: panel), height: MenuMetrics.modes))
         menu.addItem(.separator())
 
-        add(to: menu, "List")
-        add(to: menu, "Opens on Hover", #selector(listOnHover)).state = panel.keepListOpen ? .off : .on
-        add(to: menu, "Always Open", #selector(listAlwaysOpen)).state = panel.keepListOpen ? .on : .off
+        header(menu, "The List")
+        add(to: menu, "Opens on Hover", #selector(listOnHover), symbol: "cursorarrow.rays").state = panel.keepListOpen ? .off : .on
+        add(to: menu, "Always Open", #selector(listAlwaysOpen), symbol: "pin").state = panel.keepListOpen ? .on : .off
+        add(to: menu, "Group by Account", #selector(toggleGroups), symbol: "person.2").state = store.grouped ? .on : .off
         menu.addItem(.separator())
 
-        add(to: menu, "Group by Account", #selector(toggleGroups)).state = store.grouped ? .on : .off
-        add(to: menu, "Clear Finished Sessions", #selector(clearFinished))
-        add(to: menu, "Remove All Sessions…", store.sessions.isEmpty ? nil : #selector(clearAll))
-        add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop)).state = store.watchDesktop ? .on : .off
+        header(menu, "Sessions")
+        add(to: menu, "Clear Finished Sessions", #selector(clearFinished), symbol: "checkmark.circle")
+        add(to: menu, "Remove All Sessions…", store.sessions.isEmpty ? nil : #selector(clearAll), symbol: "trash")
+        add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop), symbol: "macwindow")
+            .state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
-        add(to: menu, "Quit Juggle", #selector(quit), key: "q")
+        add(to: menu, "Quit Juggle", #selector(quit), symbol: "power", key: "q")
+    }
+
+    /// A section's title (the system's own section header from macOS 14; before, a quiet label).
+    private func header(_ menu: NSMenu, _ title: String) {
+        if #available(macOS 14.0, *) {
+            menu.addItem(.sectionHeader(title: title))
+        } else {
+            add(to: menu, title)
+        }
     }
 
     /// Adds a menu item; one without an action is a label.
     @discardableResult
-    private func add(to menu: NSMenu, _ title: String, _ action: Selector? = nil, key: String = "") -> NSMenuItem {
+    private func add(to menu: NSMenu, _ title: String, _ action: Selector? = nil, symbol: String? = nil,
+                     key: String = "") -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
         entry.target = self
         entry.isEnabled = action != nil
+        if let symbol { entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         menu.addItem(entry)
         return entry
     }

@@ -321,32 +321,38 @@ struct WidgetMenu: View {
     @ObservedObject var controller: PanelController
 
     var body: some View {
-        // The same items, in the same words and order, as the menu bar icon's menu.
-        Button("Hide Widget") { controller.toggleVisibility() }
+        // The same items, in the same words and order, as the menu bar icon's menu (a right-click menu
+        // can hold only the system's own items: the modes are a picker here, not pictures).
+        Button { controller.toggleVisibility() } label: { Label("Hide Widget", systemImage: "eye.slash") }
             .keyboardShortcut("j", modifiers: [.control, .option])
         Divider()
         Picker("Show As", selection: $controller.style) {
-            Text("Side Strip").tag(WidgetStyle.strip)
-            Text("Round Button").tag(WidgetStyle.button)
+            Label("Side Strip", systemImage: "sidebar.right").tag(WidgetStyle.strip)
+            Label("Round Widget", systemImage: "circle.circle").tag(WidgetStyle.button)
         }
         .pickerStyle(.inline)
         Divider()
-        Picker("List", selection: $controller.keepListOpen) {
-            Text("Opens on Hover").tag(false)
-            Text("Always Open").tag(true)
-        }
-        .pickerStyle(.inline)
-        Divider()
-        Toggle("Group by Account", isOn: $store.grouped)
-        Button("Clear Finished Sessions") { store.clearDone() }
-        Button("Remove All Sessions…") { RemoveAllSessions.confirm(store) }
-            .disabled(store.sessions.isEmpty)
-        Toggle("Watch Claude Desktop Chats (Beta)", isOn: $store.watchDesktop)
-        if store.watchDesktop {
-            Button("Save Claude App Debug Snapshot") { store.saveDesktopDebugSnapshot() }
+        Section("The List") {
+            Picker("The List", selection: $controller.keepListOpen) {
+                Label("Opens on Hover", systemImage: "cursorarrow.rays").tag(false)
+                Label("Always Open", systemImage: "pin").tag(true)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            Toggle(isOn: $store.grouped) { Label("Group by Account", systemImage: "person.2") }
         }
         Divider()
-        Button("Quit Juggle") { NSApp.terminate(nil) }
+        Section("Sessions") {
+            Button { store.clearDone() } label: { Label("Clear Finished Sessions", systemImage: "checkmark.circle") }
+            Button { RemoveAllSessions.confirm(store) } label: { Label("Remove All Sessions…", systemImage: "trash") }
+                .disabled(store.sessions.isEmpty)
+            Toggle(isOn: $store.watchDesktop) { Label("Watch Claude Desktop Chats (Beta)", systemImage: "macwindow") }
+            if store.watchDesktop {
+                Button("Save Claude App Debug Snapshot") { store.saveDesktopDebugSnapshot() }
+            }
+        }
+        Divider()
+        Button { NSApp.terminate(nil) } label: { Label("Quit Juggle", systemImage: "power") }
     }
 }
 
@@ -1010,68 +1016,75 @@ struct JuggleMark: View {
         // With Reduce Motion they are drawn where they are and stay there.
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { timeline in
             Canvas { context, size in
-                let w = size.width, h = size.height
-                let reach = w * 0.37
-                // A trefoil knot, seen from the front: its loops reach `reach` from the knot's middle, and
-                // it is centred in the frame by its height (it reaches 3 up and 2.06 down, in its own units).
-                func point(_ u: Double) -> CGPoint {
-                    let k = Double(reach) / 3
-                    let x = sin(u) + 2 * sin(2 * u)
-                    let y = cos(u) - 2 * cos(2 * u) + 0.47
-                    return CGPoint(x: Double(w) / 2 + k * x, y: Double(h) / 2 + k * y)
-                }
-                var track = Path()
-                for i in 0...240 {
-                    let p = point(Double(i) / 240 * 2 * .pi)
-                    if i == 0 { track.move(to: p) } else { track.addLine(to: p) }
-                }
-                track.closeSubpath()
-                context.stroke(
-                    track,
-                    with: .linearGradient(Gradient(colors: [Theme.violet, Theme.claude]),
-                                          startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)),
-                    style: StrokeStyle(lineWidth: Self.lineWidth(for: w), lineCap: .round, lineJoin: .round)
-                )
-
-                // Up to 8 balls are drawn; past that they would be too small to count anyway.
-                let count = min(working, Self.balls.count)
-                // Balls get smaller as they get more numerous, so they don't crowd the path.
-                let unit = w * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
-                let time = timeline.date.timeIntervalSinceReferenceDate * 0.85
-
-                func draw(_ index: Int, at u: Double, scale: CGFloat, opacity: Double) {
-                    let ball = Self.balls[index]
-                    // Like a thrown ball, it is a touch bigger at the top of each loop (nearer to you).
-                    let lift = 1 + 0.12 * CGFloat(abs(sin(u)))
-                    let r = unit * ball.size * scale * lift
-                    let p = point(u)
-                    let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
-                    var layer = context
-                    layer.opacity = opacity
-                    layer.fill(Path(ellipseIn: rect), with: .radialGradient(
-                        Gradient(colors: [Color(hex: ball.light), Color(hex: ball.base)]),
-                        center: CGPoint(x: p.x - r * 0.35, y: p.y - r * 0.35), startRadius: 0, endRadius: r * 1.5
-                    ))
-                }
-
-                for i in 0..<count {
-                    // Starting places are uneven on purpose (the golden angle): evenly spaced balls
-                    // mirror each other and all reach the middle at the same moment.
-                    let start = Double(i) * 2.39996
-                    let pace = Self.balls[i].pace
-                    // Like a thrown ball: it hangs at the top of each loop and falls fast through the bottom.
-                    func position(_ t: Double) -> Double {
-                        let v = t * pace + start
-                        return v - 0.3 * cos(2 * v)
-                    }
-                    // A short fading tail, so the movement reads as a glide and not as steps.
-                    for step in stride(from: 4, through: 1, by: -1) {
-                        draw(i, at: position(time - Double(step) * 0.07),
-                             scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
-                    }
-                    draw(i, at: position(time), scale: 1, opacity: 1)
-                }
+                Self.draw(in: &context, size: size, working: working,
+                          time: timeline.date.timeIntervalSinceReferenceDate * 0.85) { Self.balls[$0].pace }
             }
+        }
+    }
+
+    /// The mark at `time` (in the balls' own units: a pace of 1 goes round the knot once every 2π), with
+    /// `working` balls, ball `i` going at `pace(i)`. A function of its own so a picture can be drawn at any moment.
+    static func draw(in context: inout GraphicsContext, size: CGSize, working: Int, time: Double,
+                     pace: (Int) -> Double) {
+        let w = size.width, h = size.height
+        let reach = w * 0.37
+        // A trefoil knot, seen from the front: its loops reach `reach` from the knot's middle, and
+        // it is centred in the frame by its height (it reaches 3 up and 2.06 down, in its own units).
+        func point(_ u: Double) -> CGPoint {
+            let k = Double(reach) / 3
+            let x = sin(u) + 2 * sin(2 * u)
+            let y = cos(u) - 2 * cos(2 * u) + 0.47
+            return CGPoint(x: Double(w) / 2 + k * x, y: Double(h) / 2 + k * y)
+        }
+        var track = Path()
+        for i in 0...240 {
+            let p = point(Double(i) / 240 * 2 * .pi)
+            if i == 0 { track.move(to: p) } else { track.addLine(to: p) }
+        }
+        track.closeSubpath()
+        context.stroke(
+            track,
+            with: .linearGradient(Gradient(colors: [Theme.violet, Theme.claude]),
+                                  startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)),
+            style: StrokeStyle(lineWidth: lineWidth(for: w), lineCap: .round, lineJoin: .round)
+        )
+
+        // Up to 8 balls are drawn; past that they would be too small to count anyway.
+        let count = min(working, balls.count)
+        // Balls get smaller as they get more numerous, so they don't crowd the path.
+        let unit = w * (count <= 3 ? 0.085 : max(0.055, 0.3 / CGFloat(count)))
+
+        func draw(_ index: Int, at u: Double, scale: CGFloat, opacity: Double) {
+            let ball = balls[index]
+            // Like a thrown ball, it is a touch bigger at the top of each loop (nearer to you).
+            let lift = 1 + 0.12 * CGFloat(abs(sin(u)))
+            let r = unit * ball.size * scale * lift
+            let p = point(u)
+            let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+            var layer = context
+            layer.opacity = opacity
+            layer.fill(Path(ellipseIn: rect), with: .radialGradient(
+                Gradient(colors: [Color(hex: ball.light), Color(hex: ball.base)]),
+                center: CGPoint(x: p.x - r * 0.35, y: p.y - r * 0.35), startRadius: 0, endRadius: r * 1.5
+            ))
+        }
+
+        for i in 0..<count {
+            // Starting places are uneven on purpose (the golden angle): evenly spaced balls
+            // mirror each other and all reach the middle at the same moment.
+            let start = Double(i) * 2.39996
+            let pace = pace(i)
+            // Like a thrown ball: it hangs at the top of each loop and falls fast through the bottom.
+            func position(_ t: Double) -> Double {
+                let v = t * pace + start
+                return v - 0.3 * cos(2 * v)
+            }
+            // A short fading tail, so the movement reads as a glide and not as steps.
+            for step in stride(from: 4, through: 1, by: -1) {
+                draw(i, at: position(time - Double(step) * 0.07),
+                     scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
+            }
+            draw(i, at: position(time), scale: 1, opacity: 1)
         }
     }
 }
