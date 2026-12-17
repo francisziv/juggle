@@ -277,9 +277,8 @@ final class HistoryScanner {
     /// The account signed in to a Claude Code config folder. Claude Code keeps it in `.claude.json`:
     /// inside the folder, or in the home folder for the default ~/.claude.
     private func account(ofConfigDir dir: String) -> Account? {
-        var candidates = [dir + "/.claude.json"]
         // (The default folder keeps its account in the home folder, not in itself.)
-        if dir == Profiles.defaultCLI { candidates.append(NSHomeDirectory() + "/.claude.json") }
+        let candidates = Profiles.shared.accountFiles(ofConfigDir: dir)
         for path in candidates {
             let url = URL(fileURLWithPath: path)
             guard let modified = Self.modified(url) else { continue }

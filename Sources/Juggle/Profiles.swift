@@ -22,24 +22,47 @@ final class Profiles {
         var lastSeen: Date
     }
 
+    /// A running process, as far as finding profiles goes (see `lookAtRunning`).
+    struct RunningProcess {
+        var executable: String
+        var arguments: [String]
+        var environment: [String: String]
+        /// A copy of the Claude desktop app (else a `claude` process is looked for by its executable's name).
+        var isDesktopApp = false
+    }
+
     private let lock = NSLock()
     private var entries: [String: Entry] = [:] // "<kind>|<real path>"
     private var saveWork: DispatchWorkItem?
+    private let home: String
+    private let file: URL
 
     /// A profile no copy or process has used for this long, and with no sessions in it since, is forgotten.
     private static let forgetAfter: TimeInterval = 30 * 24 * 3600
 
-    private init() {
+    /// `home` and `file` are the user's home folder and where the list is kept (others only in tests).
+    init(home: String = NSHomeDirectory(), file: URL? = nil) {
+        self.home = home
+        self.file = file ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Juggle/profiles.json")
         load()
         // Whatever the list says, the two default folders are always looked at.
-        saw(.desktop, Self.defaultDesktopPath)
-        saw(.cli, Self.defaultCLIPath)
+        saw(.desktop, desktopDefaultPath)
+        saw(.cli, cliDefaultPath)
     }
 
     // MARK: - Paths
 
-    static let defaultDesktopPath = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/Claude")
-    static let defaultCLIPath = (NSHomeDirectory() as NSString).appendingPathComponent(".claude")
+    /// Where the desktop app keeps its data when started without --user-data-dir, and Claude Code its
+    /// config without CLAUDE_CONFIG_DIR.
+    var desktopDefaultPath: String { (home as NSString).appendingPathComponent("Library/Application Support/Claude") }
+    var cliDefaultPath: String { (home as NSString).appendingPathComponent(".claude") }
+    /// The same, links followed, as they are now (a link can be pointed elsewhere at any time).
+    var defaultDesktop: String { Self.real(desktopDefaultPath) }
+    var defaultCLI: String { Self.real(cliDefaultPath) }
+
+    static var defaultDesktopPath: String { shared.desktopDefaultPath }
+    static var defaultCLIPath: String { shared.cliDefaultPath }
 
     /// The folder a path reaches, links followed.
     static func real(_ path: String) -> String {
@@ -47,9 +70,15 @@ final class Profiles {
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// The default desktop folder as it is now (its link can be pointed elsewhere at any time).
-    static var defaultDesktop: String { real(defaultDesktopPath) }
-    static var defaultCLI: String { real(defaultCLIPath) }
+    static var defaultDesktop: String { shared.defaultDesktop }
+    static var defaultCLI: String { shared.defaultCLI }
+
+    /// Where a config folder's account is written: in it, and for the default folder in the home folder.
+    func accountFiles(ofConfigDir dir: String) -> [String] {
+        var files = [dir + "/.claude.json"]
+        if Self.real(dir) == defaultCLI { files.append((home as NSString).appendingPathComponent(".claude.json")) }
+        return files
+    }
 
     // MARK: - What is known
 
@@ -87,21 +116,39 @@ final class Profiles {
 
     /// Looks at what runs right now: each copy of the desktop app and each `claude` process.
     func lookAtRunning() {
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID) {
-            saw(.desktop, Self.launchPath(ofPID: app.processIdentifier))
-        }
+        var running: [RunningProcess] = []
+        let copies = Set(NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID).map(\.processIdentifier))
         for pid in Self.allPIDs() {
-            guard let exe = Self.executable(of: pid), (exe as NSString).lastPathComponent == "claude",
+            let isCopy = copies.contains(pid)
+            guard let exe = Self.executable(of: pid), isCopy || (exe as NSString).lastPathComponent == "claude",
                   let process = Self.arguments(of: pid) else { continue }
-            saw(.cli, process.env["CLAUDE_CONFIG_DIR"] ?? Self.defaultCLIPath)
+            running.append(RunningProcess(executable: exe, arguments: process.args, environment: process.env, isDesktopApp: isCopy))
         }
+        saw(running)
+    }
+
+    /// Learns the profiles these processes use: a desktop copy's data folder, a `claude`'s config folder.
+    func saw(_ running: [RunningProcess]) {
+        for p in running {
+            if p.isDesktopApp {
+                saw(.desktop, Self.dataFolder(arguments: p.arguments) ?? desktopDefaultPath)
+            } else if (p.executable as NSString).lastPathComponent == "claude" {
+                saw(.cli, p.environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? cliDefaultPath)
+            }
+        }
+    }
+
+    /// The data folder a desktop copy was started with (`--user-data-dir=`), as written; nil for the default.
+    static func dataFolder(arguments: [String]) -> String? {
+        let flag = "--user-data-dir="
+        return arguments.first { $0.hasPrefix(flag) && $0.count > flag.count }.map { String($0.dropFirst(flag.count)) }
     }
 
     private func folders(_ kind: Kind) -> [String] {
         lock.lock()
         let list = entries.values.filter { $0.kind == kind }.map(\.real)
         lock.unlock()
-        let defaults = kind == .desktop ? Self.defaultDesktop : Self.defaultCLI
+        let defaults = kind == .desktop ? defaultDesktop : defaultCLI
         return Array(Set(list + [defaults])).sorted().filter { Self.isProfile($0, kind) || $0 == defaults }
     }
 
@@ -123,14 +170,9 @@ final class Profiles {
 
     // MARK: - Remembering
 
-    private static var fileURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Juggle/profiles.json")
-    }
-
     private func load() {
         let now = Date()
-        if let data = try? Data(contentsOf: Self.fileURL), let list = try? JSONDecoder().decode([Entry].self, from: data) {
+        if let data = try? Data(contentsOf: file), let list = try? JSONDecoder().decode([Entry].self, from: data) {
             for e in list where now.timeIntervalSince(e.lastSeen) < Self.forgetAfter
                 && FileManager.default.fileExists(atPath: e.real) {
                 entries["\(e.kind.rawValue)|\(e.real)"] = e
@@ -140,12 +182,11 @@ final class Profiles {
         // First launch: start from the folders laid out the usual way, so nothing listed so far goes missing.
         // From then on, only what runs adds to the list.
         let fm = FileManager.default
-        let support = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support")
+        let support = (home as NSString).appendingPathComponent("Library/Application Support")
         for name in (try? fm.contentsOfDirectory(atPath: support)) ?? [] where name == "Claude" || name.hasPrefix("Claude-") {
             let path = (support as NSString).appendingPathComponent(name)
             if Self.isProfile(Self.real(path), .desktop) { seed(.desktop, path, now) }
         }
-        let home = NSHomeDirectory()
         for name in (try? fm.contentsOfDirectory(atPath: home)) ?? [] where name == ".claude" || name.hasPrefix(".claude-") {
             let path = (home as NSString).appendingPathComponent(name)
             if Self.isProfile(Self.real(path), .cli) { seed(.cli, path, now) }
@@ -170,26 +211,21 @@ final class Profiles {
         }
     }
 
-    private func save() {
+    /// Writes the list now (it is otherwise written a moment after a change).
+    func save() {
         lock.lock()
         let list = entries.values.sorted { ($0.kind.rawValue, $0.real) < ($1.kind.rawValue, $1.real) }
         lock.unlock()
         guard let data = try? JSONEncoder().encode(list) else { return }
-        try? FileManager.default.createDirectory(at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: Self.fileURL, options: .atomic)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
     }
 
     // MARK: - Processes
 
     /// The data folder a copy of the desktop app was started on, as written (a link name, say).
     static func launchPath(ofPID pid: pid_t) -> String {
-        let flag = "--user-data-dir="
-        guard let args = arguments(of: pid)?.args else { return defaultDesktopPath }
-        for arg in args.dropFirst() where arg.hasPrefix(flag) {
-            let path = String(arg.dropFirst(flag.count))
-            if !path.isEmpty { return path }
-        }
-        return defaultDesktopPath
+        arguments(of: pid).flatMap { dataFolder(arguments: $0.args) } ?? defaultDesktopPath
     }
 
     /// A process's arguments and environment (only readable for the user's own processes).
