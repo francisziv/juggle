@@ -501,6 +501,14 @@ final class SessionStore: ObservableObject {
             default: status = .done
             }
             if staysRemoved(id, status: status) { return }
+            // The same chat open in the Claude app has its row already: the tab only tells its status.
+            let twin = "desktop-" + id.dropFirst("web-".count)
+            if id.hasPrefix("web-"), sessions.contains(where: { $0.id == twin }) {
+                upsert(twin, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
+                    s.status = status
+                }
+                return
+            }
             upsert(id, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
                 s.status = status
                 Self.setExternalTitle(&s, p.title ?? "")
@@ -518,10 +526,16 @@ final class SessionStore: ObservableObject {
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
+        var shownElsewhere: Set<String> = []
         let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
             guard !item.id.isEmpty, item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
                   let stamp = item.updatedAt,
                   let date = withFraction.date(from: stamp) ?? plain.date(from: stamp) else { return nil }
+            // A chat opened in the Claude desktop app is listed from there already: one row for it.
+            if sessions.contains(where: { $0.id == "desktop-\(item.id)" }) {
+                shownElsewhere.insert("web-\(item.id)")
+                return nil
+            }
             let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return ScannedSession(
                 id: "web-\(item.id)",
@@ -533,6 +547,7 @@ final class SessionStore: ObservableObject {
                 url: "https://claude.ai/chat/\(item.id)"
             )
         }
+        if !shownElsewhere.isEmpty { sessions.removeAll { shownElsewhere.contains($0.id) } }
         merge(found)
     }
 
@@ -916,6 +931,9 @@ final class SessionStore: ObservableObject {
                 s.account = self.accounts.byDataDir[dataDir] ?? s.account
             }
         }
+        // The same chat or Code session listed from claude.ai in Chrome ("web-<id>") is this row now.
+        let web = "web-" + (id.hasPrefix(prefix) ? id.dropFirst(prefix.count) : id.dropFirst("desktop-".count))
+        if sessions.contains(where: { $0.id == web }) { sessions.removeAll { $0.id == web } }
     }
 
     /// The desktop app copy that showed these sessions quit: nothing in it is running any more.
