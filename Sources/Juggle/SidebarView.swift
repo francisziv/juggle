@@ -1212,7 +1212,7 @@ struct SessionText: View {
     /// The second line: what state it is in (in that state's colour; a finished session's icon says it
     /// already), since when, and where it lives.
     private func line(at date: Date, project: Bool) -> some View {
-        var parts = [session.elapsed(at: date)]
+        var parts = [session.note ?? session.elapsed(at: date)]
         if let origin, !origin.isEmpty { parts.append(origin) }
         if project, !session.project.isEmpty { parts.append(session.project) }
         let grey = Ink.quiet.colour

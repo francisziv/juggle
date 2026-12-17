@@ -12,6 +12,8 @@ Unofficial community project, not affiliated with Anthropic.
 | claude.ai in Chrome | Small Chrome extension | 3 clicks |
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
+| ChatGPT desktop app and Codex (working / done) | The app's own records on your Mac (`~/.codex` and its log) | Automatic |
+| Done desktop app: every agent in its side list, with its status | Same Accessibility switch (beta) | 1 switch |
 
 Sessions are listed as soon as Juggle starts: you don't have to send a message first. They come as one list (those that need you first, then those working, then the newest), and each row says where its session lives: "CLI · you@work.com", "T3 Code · you@work.com", "Desktop app · you@work.com", "Web · you@home.com". This covers several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app; two config folders signed in to the same account are told apart by the folder's name ("CLI · claude-work"). Choose **Group by Account** in the menu bar icon's menu to split the list into one group per place and account instead.
 
@@ -59,7 +61,7 @@ Everything stays on your Mac. The app only listens on `127.0.0.1`, and keeps its
 - Titles are the ones Claude gave the sessions; Juggle doesn't write its own. Until a Claude Code session has one, the first line of your first message is shown.
 - For Claude Code, Juggle reads the start and end of each recent transcript (`~/.claude*/projects`) for the title, folder and account, and the account's email from `.claude.json`. For the desktop app it reads the records of its Code and Cowork sessions.
 - The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your chats of the last 24 hours. It also lists your Claude Code sessions on the web (claude.ai/code) of the last 24 hours with their state (working, needs you, done, hit an error), asking claude.ai every half minute the way the Code page fills its sidebar, even with no claude.ai tab open. These addresses aren't a documented API; if one stops working, only open tabs are listed.
-- With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status.
+- With desktop watching on, the app reads the windows of the Claude and Done apps (button names, titles, addresses) to tell its status.
 
 ## Update and remove
 
