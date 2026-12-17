@@ -82,19 +82,22 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     @objc private func toggleDesktop() { store.watchDesktop.toggle() }
     @objc private func quit() { NSApp.terminate(nil) }
 
-    /// Juggle's mark for the menu bar: the loop with one ball riding it. A template image, so macOS
+    /// Juggle's mark for the menu bar: the trefoil with one ball riding it. A template image, so macOS
     /// colours it like the other icons there (dark bar, light bar, highlighted).
     static func icon() -> NSImage {
         let image = NSImage(size: NSSize(width: 22, height: 16), flipped: false) { rect in
-            let reach = 9.5, tall = 1.45
-            let middle = rect.midY - 1 // the ball rides on top, so the loop sits a little low
+            // The trefoil of the panel's mark (see `JuggleMark`), as large as the bar's height allows.
+            // The ball rides at the tip of the lower right loop, so the knot and the ball are centred together
+            // a little up and to the left. (This image is not flipped: y goes up.)
+            let k = 2.6
+            let centre = NSPoint(x: rect.midX - 0.83, y: rect.midY - 1.22)
             func point(_ u: Double) -> NSPoint {
-                let s = sin(u), c = cos(u), d = 1 + s * s
-                return NSPoint(x: rect.midX + reach * c / d, y: middle + reach * tall * s * c / d)
+                NSPoint(x: centre.x + k * (sin(u) + 2 * sin(2 * u)),
+                        y: centre.y - k * (cos(u) - 2 * cos(2 * u)))
             }
             let loop = NSBezierPath()
-            for i in 0...96 {
-                let p = point(Double(i) / 96 * 2 * .pi)
+            for i in 0...240 {
+                let p = point(Double(i) / 240 * 2 * .pi)
                 if i == 0 { loop.move(to: p) } else { loop.line(to: p) }
             }
             loop.close()
@@ -102,8 +105,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
             loop.lineJoinStyle = .round
             NSColor.black.setStroke()
             loop.stroke()
-            // The ball, at the top of the right-hand loop, with a little clear space around it.
-            let ball = point(asin((1.0 / 3).squareRoot()))
+            // The ball, at the tip of the lower right loop, with a little clear space around it.
+            let ball = point(0.867)
             func disc(_ radius: Double) -> NSBezierPath {
                 NSBezierPath(ovalIn: NSRect(x: ball.x - radius, y: ball.y - radius, width: radius * 2, height: radius * 2))
             }
