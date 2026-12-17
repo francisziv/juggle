@@ -21,10 +21,11 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         item.menu = menu
         // Next to the icon: how many sessions are waiting for you (nothing when none is).
-        watching = store.$sessions.receive(on: DispatchQueue.main).sink { [weak self] sessions in
-            let waiting = sessions.filter { $0.status == .waiting }.count
-            self?.item.button?.title = waiting > 0 ? " \(waiting)" : ""
-        }
+        watching = store.$sessions
+            .map { $0.filter { $0.status == .waiting }.count }
+            .removeDuplicates() // (the list changes many times a minute; this number seldom does)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] waiting in self?.item.button?.title = waiting > 0 ? " \(waiting)" : "" }
     }
 
     /// The menu is put together each time it opens, so it always shows how things stand.

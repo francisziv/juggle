@@ -137,6 +137,7 @@ final class PanelController: ObservableObject {
     @Published private(set) var waitingCard: String?
     /// One of Juggle's menus is up: nothing opens or closes under it.
     private var menuOpen = false
+    private var openWork: DispatchWorkItem?
     private var menuWatch: [NSObjectProtocol] = []
     /// Side strip mode: the whole list shows (else only its column of icons: the strip).
     @Published private(set) var stripOpen = false
@@ -290,6 +291,8 @@ final class PanelController: ObservableObject {
             center.addObserver(forName: NSWindow.didResignKeyNotification, object: listPanel, queue: .main) { [weak self] _ in
                 guard let self, self.expanded else { return }
                 if self.style == .strip { self.overList = NSMouseInRect(NSEvent.mouseLocation, self.listRect, false) }
+                // Something typed would hold the list open with nobody at it: the search ends here.
+                if !self.overList, !self.overButton, !self.store.query.isEmpty { self.store.query = "" }
                 self.hoverChanged()
             },
         ]
@@ -318,6 +321,8 @@ final class PanelController: ObservableObject {
     private func styleChanged() {
         collapseWork?.cancel()
         collapseWork = nil
+        openWork?.cancel()
+        openWork = nil
         unmountWork?.cancel()
         unmountWork = nil
         generation += 1
@@ -341,8 +346,8 @@ final class PanelController: ObservableObject {
             listMounted = false
             listView.alphaValue = 0
         case .strip:
-            // The list is always there: as the strip, or at full size.
-            listMounted = true
+            // The list is always there (while the widget shows): as the strip, or at full size.
+            listMounted = widgetShown
             listView.alphaValue = 1
         }
         watchPointer(style == .strip && widgetShown)
@@ -375,6 +380,7 @@ final class PanelController: ObservableObject {
         }
         watchPointer(style == .strip && shown)
         if shown {
+            if style == .strip { listMounted = true }
             layout()
             widgetWindow.orderFrontRegardless()
             if keepListOpen { setExpanded(true) }
@@ -385,6 +391,8 @@ final class PanelController: ObservableObject {
             hideToast()
             panel.orderOut(nil)
             listPanel.orderOut(nil)
+            // Nothing of a hidden widget is kept drawing (its marks and clocks would run on unseen).
+            listMounted = false
         }
     }
 
@@ -394,7 +402,7 @@ final class PanelController: ObservableObject {
         if listPanel.isKeyWindow {
             listPanel.makeFirstResponder(nil)
             listPanel.orderOut(nil) // (a window that only gives up the keyboard keeps it: it has to go and come back)
-            listPanel.orderFrontRegardless()
+            if style == .button { listPanel.order(.below, relativeTo: panel.windowNumber) } else { listPanel.orderFrontRegardless() }
         }
         if style == .strip { overList = NSMouseInRect(NSEvent.mouseLocation, listRect, false) }
         hoverChanged()
@@ -436,7 +444,7 @@ final class PanelController: ObservableObject {
         generation += 1
         unmountWork?.cancel()
         unmountWork = nil
-        if value { hideToast() }
+        if value { hideToast(fading: animated) }
         expanded = value
         if !value { overList = false }
         switch style {
@@ -447,8 +455,11 @@ final class PanelController: ObservableObject {
 
     // MARK: - Side strip mode: the strip is the list itself, at its smallest
 
-    /// How the strip grows into the list and back: quick at first, then a long soft landing.
-    static let stripMotion = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
+    /// How the strip grows into the list and back: a spring without bounce. It starts from rest, lands
+    /// softly, and keeps its speed when the mouse turns round half-way.
+    static let stripMotion = Animation.spring(response: 0.28, dampingFraction: 1)
+    /// Whether things move at all (System Settings › Accessibility › Display › Reduce Motion).
+    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// The strip is not a second view: it is the open list with everything but its column of icons
     /// covered. So an icon is in the same place closed and open (you keep your eye on the session you
@@ -470,6 +481,7 @@ final class PanelController: ObservableObject {
                 listPanel.orderFrontRegardless()
             }
         }
+        let animated = animated && !Self.reduceMotion
         var change = Transaction(animation: animated ? Self.stripMotion : nil)
         change.disablesAnimations = !animated
         withTransaction(change) { stripOpen = open }
@@ -483,14 +495,40 @@ final class PanelController: ObservableObject {
             let mouse = NSEvent.mouseLocation
             if NSMouseInRect(mouse, listRect, false), !NSMouseInRect(mouse, circleRect, false) { rowButtonsArmed = true }
         }
-        // Out to the screen's edge: a pointer thrown against the edge is on the strip.
-        var zone = expanded ? listRect : circleRect
-        zone = NSRect(x: alignRight ? zone.minX : zone.minX - Metrics.edge, y: zone.minY,
-                      width: zone.width + Metrics.edge, height: zone.height)
-        let inside = NSMouseInRect(NSEvent.mouseLocation, zone, false)
+        let inside = NSMouseInRect(NSEvent.mouseLocation, hoverZone, false)
         guard inside != overList || (inside && !expanded) else { return }
         overList = inside
-        hoverChanged()
+        // A pointer that only crosses the strip on its way elsewhere does not open it: it has to
+        // still be there a moment later.
+        if inside, !expanded, !keepListOpen {
+            guard openWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.openWork = nil
+                self.pointerRested()
+            }
+            openWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        } else {
+            openWork?.cancel()
+            openWork = nil
+            hoverChanged()
+        }
+    }
+
+    /// Where the pointer counts as on the strip (closed) or on the list (open): out to the screen's
+    /// edge, since a pointer thrown against the edge is on it.
+    private var hoverZone: NSRect {
+        let zone = expanded ? listRect : circleRect
+        return NSRect(x: alignRight ? zone.minX : zone.minX - Metrics.edge, y: zone.minY,
+                      width: zone.width + Metrics.edge, height: zone.height)
+    }
+
+    /// The moment after the pointer came onto the closed strip: open, if it is still there.
+    private func pointerRested() {
+        guard style == .strip, widgetShown, !dragging, !menuOpen, !expanded else { return }
+        overList = NSMouseInRect(NSEvent.mouseLocation, hoverZone, false)
+        if overList { hoverChanged() }
     }
 
     /// Follows the mouse (in other apps too) while the strip is what's on screen. The slow timer is
@@ -512,6 +550,7 @@ final class PanelController: ObservableObject {
             pointerWatch.append(local)
         }
         let poll = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in self?.pointerMoved() }
+        poll.tolerance = 0.1
         RunLoop.main.add(poll, forMode: .common)
         pointerPoll = poll
     }
@@ -659,7 +698,8 @@ final class PanelController: ObservableObject {
             return
         }
         listPanel.contentView?.layoutSubtreeIfNeeded()
-        let resting = restingTransform(of: layer)
+        // (With Reduce Motion the list only fades: it stays where it is.)
+        let resting = Self.reduceMotion ? CATransform3DIdentity : restingTransform(of: layer)
         // Start from what is on screen right now, so a change of mind mid-way turns around smoothly.
         let moving = layer.animation(forKey: "list.move") != nil || layer.animation(forKey: "list.fade") != nil
         let shown = layer.presentation()
@@ -853,7 +893,9 @@ final class PanelController: ObservableObject {
         toastTimers[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.dismissToast(id) }
         toastTimers[id] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.toastTime, execute: work)
+        // What asks something of you (a question, an error) is given twice as long to be noticed.
+        let asks = toast.items.first { $0.id == id }.map { $0.session.status == .waiting || $0.session.failed } ?? false
+        DispatchQueue.main.asyncAfter(deadline: .now() + (asks ? 2 : 1) * Self.toastTime, execute: work)
     }
 
     private func dismissToast(_ id: UUID) {
@@ -862,6 +904,7 @@ final class PanelController: ObservableObject {
         toastGeneration += 1
         let current = toastGeneration
         withAnimation(ToastStack.motion) { toast.items.removeAll { $0.id == id } }
+        toast.slots[id] = nil
         // Once the leaving animation is over: fit the window to what is left, or take it away.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
             guard let self, self.toastGeneration == current else { return }
@@ -944,17 +987,27 @@ final class PanelController: ObservableObject {
     }
 
     /// Takes every pop-up away at once (the list is opening, or the widget is being moved or hidden).
-    private func hideToast() {
+    /// `fading`: quickly, but not in one frame (the list is opening where they are).
+    private func hideToast(fading: Bool = false) {
         toastHoverWork?.cancel()
         toastHoverWork = nil
         toastTimers.values.forEach { $0.cancel() }
         toastTimers = [:]
         toastGeneration += 1
         guard toastPanel.isVisible || !toast.items.isEmpty else { return }
-        toast.items = []
         toast.slots = [:]
         toast.expanded = false
-        toastPanel.orderOut(nil)
+        guard fading, !toast.items.isEmpty, !Self.reduceMotion else {
+            toast.items = []
+            toastPanel.orderOut(nil)
+            return
+        }
+        let current = toastGeneration
+        withAnimation(.easeOut(duration: 0.12)) { toast.items = [] }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self, self.toastGeneration == current else { return }
+            self.toastPanel.orderOut(nil)
+        }
     }
 }
 
@@ -993,6 +1046,9 @@ enum Metrics {
     static let search: CGFloat = searchField + 4
     static let groupLabel: CGFloat = 26
     static let row: CGFloat = 48
+    /// Corner radius of what lies on the list (a row's plate, the search box, a card): the list's own
+    /// 22 less the 6 they are set in by, so their corners run parallel to its.
+    static let plate: CGFloat = 16
     static let rowSpacing: CGFloat = 2
     static let cardTop: CGFloat = 8
     static let card: CGFloat = 48
