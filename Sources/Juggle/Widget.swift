@@ -117,8 +117,16 @@ struct WidgetMenu: View {
     var body: some View {
         // The same items, in the same words and order, as the menu bar icon's menu (a right-click menu
         // can hold only the system's own items: the modes are a picker here, not pictures).
+        Button { DispatchQueue.main.async { controller.toggleKeyboard() } } label: {
+            Label("Open List", systemImage: "list.bullet.rectangle")
+        }
+        .keyboardShortcut("j", modifiers: [.control, .option])
+        Button { DispatchQueue.main.async { controller.nextNeedsYou() } } label: {
+            Label("Next Session That Needs You", systemImage: "arrow.right.circle")
+        }
+        .keyboardShortcut("n", modifiers: [.control, .option])
+        .disabled(store.waitingCount == 0)
         Button { controller.toggleVisibility() } label: { Label("Hide Widget", systemImage: "eye.slash") }
-            .keyboardShortcut("j", modifiers: [.control, .option])
         Divider()
         Picker("Show As", selection: $controller.style) {
             Label("Side Strip", systemImage: "sidebar.right").tag(WidgetStyle.strip)

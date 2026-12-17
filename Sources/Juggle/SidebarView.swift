@@ -10,7 +10,7 @@ struct ListWindowView: View {
 
     var body: some View {
         ZStack {
-            if controller.listMounted { SessionList(store: store, controller: controller) }
+            if controller.listMounted { SessionList(store: store, controller: controller, keys: controller.keys) }
         }
         .padding(Metrics.shadowRoom)
         // The list keeps to the side of its window it hangs from, so that while the window is still
@@ -47,6 +47,8 @@ extension AnyTransition {
 struct SessionList: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var controller: PanelController
+    /// The selection while the list has the keyboard.
+    @ObservedObject var keys: ListKeyboard
 
     var body: some View {
         let groups = store.groups
@@ -59,14 +61,13 @@ struct SessionList: View {
         let shape = ListShape(lead: tuck, width: compact ? Metrics.strip : Metrics.listWidth, radius: 22)
         VStack(alignment: .leading, spacing: 0) {
             header
-            SearchBox(query: $store.query, bare: compact,
-                      // Return goes to the first session found; Esc on an empty box gives the keyboard back.
-                      onSubmit: { if !store.query.isEmpty, let first = groups.first?.sessions.first { go(to: first) } },
-                      onLeave: { controller.leaveSearch() })
+            // (↑, ↓ and Return are the list's: see PanelController+Keyboard.swift.) Esc on an empty box gives
+            // the keyboard back.
+            SearchBox(query: $store.query, bare: compact, keyboard: keys.active, onLeave: { controller.leaveSearch() })
                 .padding(.horizontal, Metrics.gutter)
                 .frame(height: Metrics.search, alignment: .top)
 
-            FadingScroll(height: controller.scrollHeight, iconColumn: Metrics.margin + Metrics.symbol + 5) {
+            FadingScroll(height: controller.scrollHeight, iconColumn: Metrics.margin + Metrics.symbol + 5, reveal: keys.reveal) {
                 VStack(alignment: .leading, spacing: 0) {
                     if groups.isEmpty {
                         // The list keeps its height while you search, so an empty result shows in place.
@@ -94,11 +95,13 @@ struct SessionList: View {
                         VStack(spacing: Metrics.rowSpacing) {
                             ForEach(rows) { session in
                                 SessionRow(session: session, compact: compact, loose: !group.headed,
-                                           armed: controller.rowButtonsArmed,
+                                           armed: controller.rowButtonsArmed, keyboard: keys.active,
+                                           selected: keys.active && keys.selected == session.id,
                                            action: { go(to: session) },
                                            onPin: { store.togglePin(session.id) },
                                            onClose: { store.remove(session.id) })
                                 .equatable()
+                                .id(session.id) // (what the keyboard scrolls to)
                                 .transition(.collapse)
                                 .contextMenu {
                                     Button(session.pinned ? "Unpin" : "Pin to Top") { store.togglePin(session.id) }
@@ -414,8 +417,8 @@ struct SearchBox: View {
     @Binding var query: String
     /// Only the magnifier will show (side strip, closed): no plate behind it.
     var bare = false
-    /// Return was pressed.
-    var onSubmit: () -> Void = {}
+    /// The list has the keyboard: the plate is a step brighter, and the prompt says what the keys do.
+    var keyboard = false
     /// Esc was pressed with nothing typed.
     var onLeave: () -> Void = {}
 
@@ -431,13 +434,10 @@ struct SearchBox: View {
                 .font(.system(size: 13))
                 .foregroundColor(.white)
                 .onExitCommand { if query.isEmpty { onLeave() } else { query = "" } }
-                .onSubmit(onSubmit)
                 .accessibilityLabel("Search sessions")
                 // (Its prompt is drawn here: the system's own is too faint to read on this ground.)
                 .overlay(alignment: .leading) {
-                    Text("Search sessions")
-                        .font(.system(size: 13))
-                        .ink(.quiet)
+                    SearchPrompt(keyboard: keyboard)
                         .opacity(query.isEmpty ? 1 : 0)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -460,7 +460,25 @@ struct SearchBox: View {
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.searchField)
-        .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.raised).opacity(bare ? 0 : 1))
+        .background(Self.plate(keyboard: keyboard).opacity(bare ? 0 : 1))
+    }
+
+    static func plate(keyboard: Bool) -> some View {
+        RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(keyboard ? Theme.selected : Theme.raised)
+    }
+}
+
+/// The search box's prompt. While the list has the keyboard it says what the keys do (it is how one
+/// learns them), a little after the caret.
+struct SearchPrompt: View {
+    var keyboard = false
+
+    var body: some View {
+        Text(keyboard ? "Search \u{00B7} \u{2191}\u{2193} to move \u{00B7} \u{21A9} to go" : "Search sessions")
+            .font(.system(size: 13))
+            .ink(.quiet)
+            .lineLimit(1)
+            .padding(.leading, keyboard ? 3 : 0)
     }
 }
 

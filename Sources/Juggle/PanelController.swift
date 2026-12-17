@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Borderless floating panel that shows on every Space and never activates the app.
-/// Only the list takes the keyboard, and only while its search box is in use.
+/// Only the list takes the keyboard: after ⌃⌥J, or while its search box is in use.
 final class FloatingPanel: NSPanel {
     var allowsKey = false
     override var canBecomeKey: Bool { allowsKey }
@@ -128,7 +128,7 @@ final class PanelController: ObservableObject {
     /// Where the list sits relative to the button: the list grows out of that side.
     private var listAbove = true
     /// Where the list is on screen while open (without the room around it for its shadow).
-    private var listRect = NSRect.zero
+    private(set) var listRect = NSRect.zero
     private var listDragStart: (mouse: NSPoint, widget: NSPoint, list: NSPoint, anchor: NSPoint)?
     /// The widget is on the right half of the screen: the list lines up with its right edge.
     @Published private(set) var alignRight = true
@@ -171,16 +171,20 @@ final class PanelController: ObservableObject {
             styleChanged()
         }
     }
-    /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
+    /// The widget is on screen (it can be hidden from the menu bar or its own menu).
     @Published private(set) var widgetShown = !UserDefaults.standard.bool(forKey: "widgetHidden")
 
     private let panel: FloatingPanel
-    private let listPanel: FloatingPanel
+    let listPanel: FloatingPanel
     /// The view that holds the list. Opening and closing animate its layer, not its content.
     private var listView = NSView()
     private let toastPanel: FloatingPanel
     private let toast = ToastModel()
-    private let store: SessionStore
+    let store: SessionStore
+    /// The list while it has the keyboard (see PanelController+Keyboard.swift).
+    let keys = ListKeyboard()
+    /// "Nothing needs you" (⌃⌥N with nothing waiting).
+    let quiet = QuietNotice()
     private var collapseWork: DispatchWorkItem?
     private var toastTimers: [UUID: DispatchWorkItem] = [:]
     private let startedAt = Date()
@@ -192,7 +196,7 @@ final class PanelController: ObservableObject {
     private var overButton = false
     private var overList = false
     /// Where the round button is on screen; in side strip mode, where the closed strip is.
-    private var circleRect = NSRect.zero
+    private(set) var circleRect = NSRect.zero
     private var dragOffset = CGPoint.zero
 
     // Which screen the widget lives on, and where on it. Saved, so it stays put
@@ -323,6 +327,7 @@ final class PanelController: ObservableObject {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in self?.layout() }
+        watchKeys()
 
         styleChanged()
     }
@@ -378,17 +383,30 @@ final class PanelController: ObservableObject {
         if !keepListOpen { setExpanded(!expanded) }
     }
 
-    /// Hide the whole widget, or bring it back (menu bar, keyboard shortcut, right-click menu).
+    /// Hide the whole widget, or bring it back (menu bar, right-click menu).
     /// Hidden stays hidden the next time Juggle starts: the menu bar icon brings it back.
-    func toggleVisibility() { setShown(!widgetShown) }
+    func toggleVisibility() {
+        forgetThisUse()
+        setShown(!widgetShown)
+    }
 
-    func show() { setShown(true) }
+    func show() {
+        forgetThisUse()
+        setShown(true)
+    }
 
-    private func setShown(_ shown: Bool) {
-        if widgetShown != shown {
-            widgetShown = shown
-            UserDefaults.standard.set(!shown, forKey: "widgetHidden")
-        }
+    /// The widget is hidden or shown on purpose: it no longer goes back to how it was before ⌃⌥J.
+    private func forgetThisUse() {
+        keys.shownForThisUse = false
+        keys.hideAgain?.cancel()
+        keys.hideAgain = nil
+    }
+
+    /// `remember`: the next start shows or hides it the same way (not when ⌃⌥J shows a hidden widget
+    /// for one use).
+    func setShown(_ shown: Bool, remember: Bool = true) {
+        if widgetShown != shown { widgetShown = shown }
+        if remember { UserDefaults.standard.set(!shown, forKey: "widgetHidden") }
         watchPointer(style == .strip && shown)
         if shown {
             if style == .strip { listMounted = true }
@@ -444,11 +462,12 @@ final class PanelController: ObservableObject {
 
     private func storeChanged() {
         layout()
+        keysFollowList()
         // The search was just cleared with the mouse already away: close as if it had left now.
         if expanded, !keepListOpen, store.query.isEmpty, !overButton, !overList, collapseWork == nil { hoverChanged() }
     }
 
-    private func setExpanded(_ value: Bool, animated: Bool = true) {
+    func setExpanded(_ value: Bool, animated: Bool = true) {
         collapseWork?.cancel()
         collapseWork = nil
         guard value != expanded, widgetShown || !value else { return }
@@ -817,14 +836,14 @@ final class PanelController: ObservableObject {
     }
 
     /// The saved screen if it's still connected; otherwise the main screen.
-    private var currentScreen: NSScreen? {
+    var currentScreen: NSScreen? {
         if let id = screenID, let s = NSScreen.screens.first(where: { Self.id(of: $0) == id }) { return s }
         return NSScreen.screens.first ?? NSScreen.main
     }
 
     // MARK: - Layout
 
-    private func layout() {
+    func layout() {
         if dragging { return }
         guard let screen = currentScreen else { return }
         if screenID == nil { screenID = Self.id(of: screen) }
