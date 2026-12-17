@@ -32,28 +32,18 @@ struct ToastCallouts: View {
     }
 }
 
-/// One line beside the strip: the session's name and what happened. A click goes to the session.
+/// Two lines beside the strip, as the round widget's card has them: the session's whole name (up to the
+/// pill's width), then what happened, or what it asks, cut at its end keeping its "?". A click goes to the session.
 struct Callout: View {
     let item: ToastItem
     @ObservedObject var model: ToastModel
     @State private var hovering = false
     /// No wider than this: it lies over what you are working on.
-    private static let widest: CGFloat = 300
+    private static let widest = Metrics.calloutWidest
 
     var body: some View {
         let waiting = item.session.status == .waiting
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(item.session.shownTitle)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(item.text)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(waiting ? Ink.needsYou.colour : Theme.chipText)
-                .lineLimit(1)
-                .fixedSize()
-        }
+        CalloutLines(session: item.session, text: item.text)
         // The dismiss button comes up over the end of the line, which fades out under it: the pill
         // keeps its width, and nothing slides under the mouse.
         .mask(alignment: .trailing) {
@@ -64,7 +54,7 @@ struct Callout: View {
                 Color.clear.frame(width: hovering ? 16 : 0)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Metrics.calloutPadding)
         .frame(height: Metrics.callout)
         .frame(maxWidth: Self.widest, alignment: .leading)
         .fixedSize(horizontal: true, vertical: false)
@@ -101,6 +91,41 @@ struct Callout: View {
     /// The violet plate of a session that needs you, as its row has it in the list.
     static let needsYou = LinearGradient(colors: [Theme.violet.opacity(0.30), Theme.violet.opacity(0.10)],
                                          startPoint: .leading, endPoint: .trailing)
+}
+
+/// What a notice beside the strip says: the session's whole name (up to the pill's width), then what
+/// happened, or what it asks, cut at its end keeping its "?".
+struct CalloutLines: View {
+    let session: Session
+    /// What happened ("Needs you", "Done", "Hit an error"), for a notice with no ask.
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(session.shownTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Group {
+                if let live = session.liveLine {
+                    let room = Metrics.calloutWidest - 2 * Metrics.calloutPadding
+                    if let object = LiveFit.object(live, fitting: room) {
+                        LiveTextView(live: live, object: object)
+                    } else {
+                        LiveTextView(live: live, gistOnly: true)
+                    }
+                } else {
+                    Text(text)
+                        .fontWeight(.semibold)
+                        .foregroundColor(session.status == .waiting ? Ink.ask.colour : Theme.chipText)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .font(.system(size: LiveFit.size))
+        }
+    }
 }
 
 /// The pop-ups next to the closed widget, one per session that just stopped. They stack the way
@@ -161,7 +186,7 @@ struct ToastCard: View {
             StatusDot(status: session.status, size: Metrics.symbol, unseen: true, failed: session.failed,
                       openAI: session.isOpenAI)
                 .id(session.status)
-            SessionText(session: session, extra: item.text, origin: session.originLabel)
+            SessionText(session: session, extra: item.text, origin: session.originLabel, width: Metrics.toastText)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // The text has the card's whole width; under the mouse it fades out under the button.
                 .mask(alignment: .trailing) {
@@ -245,11 +270,15 @@ struct WaitingCard: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    Text("\(session.shownTitle) · \(session.elapsed(at: ctx.date))")
-                        .font(.system(size: 11))
-                        .ink(.quiet)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if let live = session.liveLine {
+                        askLine(live)
+                    } else {
+                        Text("\(session.shownTitle) · \(session.elapsed(at: ctx.date))")
+                            .font(.system(size: 11))
+                            .ink(.quiet)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             }
             .besideIcons()
@@ -269,6 +298,24 @@ struct WaitingCard: View {
         .frame(height: Metrics.card)
         .background(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous).fill(Theme.card).opacity(bare ? 0 : 1))
         .clipShape(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous))
+    }
+
+    /// The least of the title that stays beside a whole ask.
+    static let titleFloor: CGFloat = 72
+
+    /// The session's title first, then what it asks: whole when the title keeps at least `titleFloor` (or
+    /// all it needs), else only its gist ("Allow Bash?").
+    private func askLine(_ live: LiveText) -> some View {
+        let title = LiveFit.width(session.shownTitle, weight: .regular)
+        let dot = LiveFit.width(" · ", weight: .regular)
+        let whole = Metrics.cardText - dot - LiveFit.width(live) >= min(title, Self.titleFloor)
+        return HStack(spacing: 0) {
+            Text(session.shownTitle).foregroundColor(Ink.quiet.colour).lineLimit(1).truncationMode(.tail)
+            Text(" · ").foregroundColor(Ink.quiet.colour).fixedSize()
+            LiveTextView(live: live, gistOnly: !whole)
+        }
+        .font(.system(size: LiveFit.size))
+        .frame(maxWidth: Metrics.cardText, alignment: .leading)
     }
 }
 

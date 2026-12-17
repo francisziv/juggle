@@ -6,8 +6,8 @@ import Foundation
 ///
 /// Already sanitised and capped (see `LiveWording`); never the raw payload. Kept in memory only: it is
 /// not saved with the list, not searched, and not logged.
-struct LiveText: Equatable {
-    enum Kind: Equatable {
+struct LiveText: Hashable {
+    enum Kind: Hashable {
         /// Something the session waits for you to allow: violet, the whole ask.
         case ask
         /// A question in the session's own words (or a stand-in for one): violet.

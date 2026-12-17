@@ -49,7 +49,8 @@ struct SessionRow: View, Equatable {
                     // as the count of unseen sessions says. (A session that needs you says so already.)
                     .modifier(UnseenMark(shown: session.marked))
                 // Under no group header, the row's own line says where the session lives.
-                SessionText(session: session, origin: loose ? session.originLabel : nil)
+                SessionText(session: session, origin: loose ? session.originLabel : nil,
+                            width: session.pinned ? Metrics.pinnedRowText : Metrics.rowText)
                     .help(loose ? session.groupLabel : "")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .besideIcons()
@@ -68,7 +69,7 @@ struct SessionRow: View, Equatable {
         }
         .buttonStyle(.plain)
         // (Closed to a strip its words are out of sight, not out of reach: the row still says them.)
-        .accessibilityLabel("\(session.shownTitle), \(session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
+        .accessibilityLabel("\(session.spoken(word: session.statusLabel))\(session.marked ? ", changed since you last looked" : "")")
         // One place at the end of the row. At rest: the pin of a pinned session. While the mouse is on
         // the row: the remove button and, in that same place, the pin button. All end on the list's
         // right margin.
@@ -130,7 +131,7 @@ struct SessionRow: View, Equatable {
             if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
         }
         .pointer(.pointingHand, menu: true)
-        .help(session.project.isEmpty ? session.title : "\(session.title) · \(session.project)")
+        .help(session.tooltip(origin: loose ? session.originLabel : nil))
     }
 
     @ViewBuilder private var plate: some View {
@@ -147,12 +148,15 @@ struct SessionRow: View, Equatable {
     }
 }
 
-/// A session's title, and under it its status, how long ago, and its project folder.
+/// A session's title, and under it its status (or what it asks or does: its live line), how long ago, and
+/// its project folder.
 struct SessionText: View {
     let session: Session
     var extra: String?
     /// Where the session lives ("CLI · you@work.com"), for rows shown outside a group.
     var origin: String?
+    /// The text column's width, which a live line is fitted to (see `LiveSecondLine`).
+    var width: CGFloat = Metrics.rowText
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -164,15 +168,19 @@ struct SessionText: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                // Where it lives comes before the project, which is left out when both do not fit.
-                ViewThatFits(in: .horizontal) {
-                    line(at: ctx.date, project: true)
-                    line(at: ctx.date, project: origin?.isEmpty ?? true)
+                if let live = session.liveLine {
+                    LiveSecondLine(session: session, live: live, origin: origin, width: width)
+                } else {
+                    // Where it lives comes before the project, which is left out when both do not fit.
+                    ViewThatFits(in: .horizontal) {
+                        line(at: ctx.date, project: true)
+                        line(at: ctx.date, project: origin?.isEmpty ?? true)
+                    }
                 }
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.shownTitle), \(extra ?? session.statusLabel)\(session.marked ? ", changed since you last looked" : "")")
+        .accessibilityLabel("\(session.spoken(word: extra ?? session.statusLabel))\(session.marked ? ", changed since you last looked" : "")")
     }
 
     /// The second line: what state it is in (in that state's colour; a finished session's icon says it
@@ -189,7 +197,7 @@ struct SessionText: View {
             guard let label = extra ?? (session.status == .done ? finished : session.status.label) else { return nil }
             switch session.status {
             case .thinking: return Text(label).foregroundColor(Ink.working.colour).fontWeight(.medium)
-            case .waiting: return Text(label).foregroundColor(Ink.needsYou.colour).fontWeight(.semibold)
+            case .waiting: return Text(label).foregroundColor(Ink.ask.colour).fontWeight(.semibold)
             case .done: return Text(label).foregroundColor(Theme.chipText).fontWeight(.medium)
             }
         }()
