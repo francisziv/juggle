@@ -283,6 +283,9 @@ final class SessionStore: ObservableObject {
     private var wereThinking = Set<String>()
     private var scannedOnce = false
     private var housekeeping: Timer?
+    private var exitWatch: Timer?
+    /// Claude Code sessions whose process was running at the last look (see `watchExits`).
+    private var running = Set<String>()
     private var saveWork: DispatchWorkItem?
     private let history = HistoryScanner()
     private var accounts = AccountBook()
@@ -305,6 +308,9 @@ final class SessionStore: ObservableObject {
         load()
         housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.tidy()
+        }
+        exitWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            self?.watchExits()
         }
         // Sessions already on this Mac are listed right away, then the list is refreshed every minute.
         history.onResult = { [weak self] found, book in
@@ -703,6 +709,30 @@ final class SessionStore: ObservableObject {
         dismissed[id] = now.addingTimeInterval(10)
         sessions.removeAll { $0.id == id }
         saveNow()
+    }
+
+    /// Every few seconds: a Claude Code session whose process was running and is gone has ended, even if
+    /// its SessionEnd hook never came (closing its tab in an editor such as Cursor or VS Code stops the
+    /// process without it). It is closed like an ended one. Only sessions seen running while Juggle is open.
+    private func watchExits() {
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let now = Date()
+        for id in running.subtracting(live) {
+            guard let s = sessions.first(where: { $0.id == id }) else { continue }
+            if s.pinned {
+                // A pinned one stays, finished (quietly: it was closed, it didn't finish a task).
+                if s.status != .done, let i = sessions.firstIndex(where: { $0.id == id }) {
+                    var list = sessions
+                    list[i].status = .done
+                    list[i].since = now
+                    sessions = sorted(list)
+                    scheduleSave()
+                }
+            } else {
+                close(id, at: now)
+            }
+        }
+        running = live
     }
 
     /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
