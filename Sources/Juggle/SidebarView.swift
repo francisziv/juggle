@@ -22,9 +22,9 @@ enum Theme {
     static let claudeText = Color(hex: 0xE8916F)
     /// A finished session's title once you have seen it: a step back from white.
     static let settled = Color(hex: 0xE6E1F2)
-    /// What Liquid Glass is tinted with: Juggle's violet, dark, and thin enough that what is behind the
-    /// glass still colours it (see `Ink` for the text on it).
-    static let glassTint = Color(hex: 0x241A52).opacity(0.70)
+    /// What Liquid Glass is tinted with: the panel's night colour, a shade more violet, and thin enough
+    /// that what is behind the glass still colours it (see `Ink` for the text on it).
+    static let glassTint = Color(hex: 0x130F22).opacity(0.65)
 
     /// Liquid Glass exists from macOS 26 on (and for a build made with tools that know it).
     static var glassAvailable: Bool {
