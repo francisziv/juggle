@@ -1059,7 +1059,9 @@ final class SessionStore: ObservableObject {
         let now = Date()
         for id in running.subtracting(live) { ended(id, at: now) }
         let changed = live != running
+        let appeared = !live.subtracting(running).isEmpty // (one that began during a look is missing from it)
         running = live
+        if appeared { history.rescanSoon(after: 0.3) }
         // Each running process gets an exit watch, so its row goes the moment it ends, not at the next look.
         for (_, pid) in found where exitSources[pid] == nil {
             let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
