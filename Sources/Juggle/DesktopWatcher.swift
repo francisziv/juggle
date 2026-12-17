@@ -222,6 +222,11 @@ final class DesktopWatcher {
         scheduleScan()
     }
 
+    /// The account learned for a running copy on this data folder, when it is known.
+    func accountOfCopy(usingFolder folder: String) -> String? {
+        attached.first { $0.value.dataDir == folder }.flatMap { accountOfCopy[$0.key] }
+    }
+
     /// The account of the copy that showed this session, when it is known.
     func account(of sessionID: String) -> String? {
         copy(showing: sessionID).flatMap { accountOfCopy[$0] }

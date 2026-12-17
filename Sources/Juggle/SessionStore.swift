@@ -353,6 +353,15 @@ final class SessionStore: ObservableObject {
         }
         history.start()
 
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == DesktopWatcher.bundleID else { return }
+                // (A copy that quits is still listed as running for a moment.)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.desktopCopiesChanged() }
+            }
+        }
         desktopWatcher = DesktopWatcher(store: self)
         desktopWatcher?.onPermissionChange = { [weak self] needs in
             if self?.desktopNeedsPermission != needs { self?.desktopNeedsPermission = needs }
@@ -567,6 +576,15 @@ final class SessionStore: ObservableObject {
         let plain = ISO8601DateFormatter()
         var states: [String: (SessionStatus, Bool, Date)] = [:]
         var shownElsewhere: Set<String> = []
+        // The running copy of the desktop app signed in to this account: its cloud Code sessions are that
+        // copy's sessions, listed while it runs, as its sessions on disk are.
+        let account = p.account ?? ""
+        let copies = runningDesktopFolders()
+        let cloudCopy = account.isEmpty ? nil : copies.sorted().first { folder in
+            let label = desktopWatcher?.accountOfCopy(usingFolder: folder) ?? accounts.byDataDir[folder] ?? ""
+            return label == account || label.hasPrefix(account + " · ")
+        }
+        let now = Date()
         let found: [ScannedSession] = (p.sessions ?? []).prefix(300).compactMap { item in
             guard item.id.hasPrefix("session_"), item.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }),
                   let stamp = item.updatedAt,
@@ -582,17 +600,31 @@ final class SessionStore: ObservableObject {
                 }
                 return nil
             }
-            // Listed by claude.ai, but open nowhere: not listed.
-            guard webOpen.contains("web-\(item.id)") else { return nil }
             let status: SessionStatus
             switch item.status {
             case "working": status = .thinking
             case "blocked": status = .waiting
             default: status = .done
             }
+            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !webOpen.contains("web-\(item.id)") {
+                // Not in a tab: listed as a session of the desktop copy on this account (last 24 hours), or not at all.
+                guard let cloudCopy, now.timeIntervalSince(date) < Self.window else { return nil }
+                let id = "desktop-code-\(item.id)"
+                states[id] = (status, item.status == "failed", date)
+                return ScannedSession(
+                    id: id,
+                    title: title.isEmpty ? "New session" : title,
+                    titleSource: title.isEmpty ? .placeholder : .claude,
+                    lastActivity: date,
+                    account: account,
+                    sourceOverride: "Claude app",
+                    url: "claude://claude.ai/epitaxy/\(item.id)",
+                    dataDir: cloudCopy
+                )
+            }
             states["web-\(item.id)"] = (status, item.status == "failed", date)
             webCodeHeard["web-\(item.id)"] = Date()
-            let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return ScannedSession(
                 id: "web-\(item.id)",
                 title: title.isEmpty ? "New session" : title,
@@ -765,6 +797,7 @@ final class SessionStore: ObservableObject {
         let now = Date()
         var list = sessions
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let copies = runningDesktopFolders()
         for f in found {
             if let at = dismissed[f.id] {
                 if f.lastActivity <= at { continue }
@@ -795,7 +828,9 @@ final class SessionStore: ObservableObject {
                 list[i] = s
             } else {
                 // Only what is open is listed: a running process, a window or a tab showing it.
-                guard live.contains(f.id) || webOpen.contains(f.id) || desktopShown.contains(f.id)
+                // (The desktop app counts as open on all its sessions of the last 24 hours while it runs.)
+                let inCopy = !f.dataDir.isEmpty && copies.contains(f.dataDir) && now.timeIntervalSince(f.lastActivity) < Self.window
+                guard inCopy || live.contains(f.id) || webOpen.contains(f.id) || desktopShown.contains(f.id)
                         || (!f.desktopKey.isEmpty && desktopShown.contains(f.desktopKey)) else { continue }
                 var s = Session(id: f.id, title: f.title, cwd: f.cwd, appBundle: "", termProgram: "",
                                 status: .done, since: f.lastActivity, lastUpdate: f.lastActivity)
@@ -908,7 +943,8 @@ final class SessionStore: ObservableObject {
     private func ended(_ id: String, at now: Date) {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         let s = sessions[i]
-        guard desktopShown.contains(s.id) || (!s.desktopKey.isEmpty && desktopShown.contains(s.desktopKey)) else {
+        guard desktopShown.contains(s.id) || (!s.desktopKey.isEmpty && desktopShown.contains(s.desktopKey))
+                || inRunningCopy(s, runningDesktopFolders()) else {
             return close(id, at: now)
         }
         guard s.status != .done else { return }
@@ -916,6 +952,31 @@ final class SessionStore: ObservableObject {
         list[i].status = .done
         list[i].since = now
         sessions = sorted(list)
+        scheduleSave()
+    }
+
+    /// The data folders (real paths) of the desktop app's copies running now.
+    private func runningDesktopFolders() -> Set<String> {
+        Set(NSRunningApplication.runningApplications(withBundleIdentifier: DesktopWatcher.bundleID)
+            .map { DesktopWatcher.dataDir(ofPID: $0.processIdentifier) })
+    }
+
+    /// A session of the desktop app is listed while the copy it belongs to runs: every session of that
+    /// copy active in the last 24 hours, whichever its windows show.
+    private func inRunningCopy(_ s: Session, _ folders: Set<String>) -> Bool {
+        s.kind == .desktop && !s.dataDir.isEmpty && folders.contains(s.dataDir)
+    }
+
+    /// A copy of the desktop app quit: its sessions leave the list (a Code session whose process still runs
+    /// stays until that ends). A copy that started: its sessions are read now.
+    private func desktopCopiesChanged() {
+        history.rescanSoon()
+        let folders = runningDesktopFolders()
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let gone = sessions.filter { $0.kind == .desktop && !$0.dataDir.isEmpty && !folders.contains($0.dataDir) && !live.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        keepPins(of: gone)
+        sessions.removeAll { s in gone.contains { $0.id == s.id } }
         scheduleSave()
     }
 
@@ -968,7 +1029,9 @@ final class SessionStore: ObservableObject {
         if new { history.rescanSoon() } // the app's own record of a session that just showed up
         guard !left.isEmpty else { return }
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let copies = runningDesktopFolders()
         let gone = sessions.filter { s in
+            if inRunningCopy(s, copies) { return false } // listed while its copy runs, shown or not
             let shownBefore = left.contains(s.id) || (!s.desktopKey.isEmpty && left.contains(s.desktopKey))
             let shownNow = keys.contains(s.id) || (!s.desktopKey.isEmpty && keys.contains(s.desktopKey))
             // A Code session in the cloud that is still working or asking: claude.ai keeps saying how it
@@ -993,7 +1056,7 @@ final class SessionStore: ObservableObject {
         guard let i = sessions.firstIndex(where: { $0.id == rowID }) else { return }
         let s = sessions[i]
         guard !desktopShown.contains(s.id), s.desktopKey.isEmpty || !desktopShown.contains(s.desktopKey) else { return }
-        if status == .done {
+        if status == .done, !inRunningCopy(s, runningDesktopFolders()) {
             close(rowID, at: Date())
             return
         }
@@ -1091,6 +1154,12 @@ final class SessionStore: ObservableObject {
         // Open sessions stay, however old. Chrome says what its tabs show every half minute: when that stops
         // (Chrome quit, the extension gone), its tabs are closed as far as Juggle can tell.
         var list = sessions
+        // Desktop app sessions are listed for 24 hours after their last activity (while their copy runs).
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let stale = list.filter { $0.kind == .desktop && !$0.dataDir.isEmpty && $0.status == .done
+            && !live.contains($0.id) && now.timeIntervalSince($0.lastUpdate) > Self.window }
+        keepPins(of: stale)
+        list.removeAll { s in stale.contains { $0.id == s.id } }
         if now.timeIntervalSince(webOpenHeard ?? launched) > 90 {
             keepPins(of: list.filter { $0.kind == .web })
             list.removeAll { $0.kind == .web }
@@ -1167,7 +1236,11 @@ final class SessionStore: ObservableObject {
         savedPins = Set(saved.pins ?? []).union(saved.sessions.filter(\.pinned).map(\.id))
         let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
         running = live
-        var list = saved.sessions.filter { live.contains($0.id) && !$0.id.hasPrefix("chrome-") }
+        let copies = runningDesktopFolders()
+        var list = saved.sessions.filter {
+            !$0.id.hasPrefix("chrome-") && (live.contains($0.id)
+                || inRunningCopy($0, copies) && now.timeIntervalSince($0.lastUpdate) < Self.window)
+        }
         for s in list where s.pinned { savedPins.remove(s.id) }
         // Folders are known by their real path (a list saved before that may name a link).
         for i in list.indices {
