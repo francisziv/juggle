@@ -68,6 +68,9 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
         super.mouseExited(with: event)
         onHover?(false)
     }
+
+    /// AppKit asking for the pointer to be set again gets Juggle's, not its own arrow.
+    override func cursorUpdate(with event: NSEvent) { Pointer.refresh() }
 }
 
 /// What Juggle keeps on screen.
@@ -229,6 +232,10 @@ final class PanelController: ObservableObject {
             p.hidesOnDeactivate = false
             p.isMovable = false
             p.appearance = NSAppearance(named: .darkAqua)
+            // The pointer over Juggle is Juggle's to set (see `Pointer`): the window's own pointer areas,
+            // which say "arrow" wherever no view asks for another, would take it back each time
+            // something under the mouse is drawn again, and the pointer would flicker.
+            p.disableCursorRects()
             return p
         }
         // A little larger than the button: the "unseen" count sits on its rim and reaches past it.
@@ -271,7 +278,7 @@ final class PanelController: ObservableObject {
         listPanel.contentView = stage
         listView = listHost
 
-        let toastHost = NSHostingView(rootView: ToastWindowView(model: toast))
+        let toastHost = HoverHostingView(rootView: ToastWindowView(model: toast))
         toastHost.sizingOptions = []
         toastPanel.contentView = toastHost
         toast.onHover = { [weak self] inside in self?.toastHoverChanged(inside) }

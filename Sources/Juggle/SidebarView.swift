@@ -530,6 +530,7 @@ struct DragHandle: NSViewRepresentable {
             moved = false
             Pointer.letGo()
         }
+        override func cursorUpdate(with event: NSEvent) { Pointer.refresh() }
     }
 }
 

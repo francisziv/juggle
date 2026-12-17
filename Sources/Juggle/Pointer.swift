@@ -63,11 +63,19 @@ enum Pointer {
         show()
     }
 
+    /// The pointer as it should be now.
+    private static var current: NSCursor {
+        if let held { return held }
+        guard let over else { return .arrow }
+        return over.menu && NSEvent.modifierFlags.contains(.control) ? .contextualMenu : over.cursor
+    }
+
+    /// Sets it again (AppKit asked for the pointer to be set: see `HoverHostingView`).
+    static func refresh() { current.set() }
+
     private static func show() {
-        if let held { return held.set() }
-        guard let over else { return }
-        let menu = over.menu && NSEvent.modifierFlags.contains(.control)
-        (menu ? NSCursor.contextualMenu : over.cursor).set()
+        if held == nil, over == nil { return }
+        current.set()
     }
 }
 
