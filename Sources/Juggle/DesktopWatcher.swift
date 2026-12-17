@@ -324,8 +324,12 @@ final class DesktopWatcher {
         // nothing yet, and must not count as closed.
         for (pid, count) in windowCounts where attached[pid] != nil {
             let mine = readings.filter { $0.pid == pid }
-            guard mine.count == count else { continue }
-            shownBy[pid] = Set(mine.compactMap { r in sessionKey(from: r.url).map { "desktop-\($0.id)" } })
+            // (A page whose address didn't come with the answer is not known to show nothing.)
+            guard mine.count == count, mine.allSatisfy({ $0.url != nil }) else { continue }
+            let now = Set(mine.compactMap { r in sessionKey(from: r.url).map { "desktop-\($0.id)" } })
+            // A session that left the windows is told about afresh if one shows it again (its row went).
+            for key in (shownBy[pid] ?? []).subtracting(now) { lastKeys[String(key.dropFirst("desktop-".count))] = nil }
+            shownBy[pid] = now
         }
         var anyThinking = false
         // (A copy of the app that went away while it was being read has nothing to say any more.)

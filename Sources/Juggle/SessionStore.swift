@@ -576,6 +576,10 @@ final class SessionStore: ObservableObject {
                 shownElsewhere.insert("web-\(item.id)")
                 // The copy of the desktop app showing it is signed in to the account claude.ai lists it under.
                 desktopWatcher?.learnAccount(p.account ?? "", from: here.desktopKey.isEmpty ? here.id : here.desktopKey)
+                if Self.isCloudCode(here) {
+                    let status: SessionStatus = item.status == "working" ? .thinking : item.status == "blocked" ? .waiting : .done
+                    followCloud(here.id, status: status, failed: item.status == "failed")
+                }
                 return nil
             }
             // Listed by claude.ai, but open nowhere: not listed.
@@ -864,7 +868,8 @@ final class SessionStore: ObservableObject {
     /// A session that ended. Claude Code may still write the end into the session's file just after the
     /// hook, which would count as new activity for the scan of those files; a few seconds' grace covers it.
     private func close(_ id: String, at now: Date) {
-        guard sessions.contains(where: { $0.id == id }) else { return }
+        guard let s = sessions.first(where: { $0.id == id }) else { return }
+        keepPins(of: [s])
         dismissed[id] = now.addingTimeInterval(10)
         sessions.removeAll { $0.id == id }
         saveNow()
@@ -914,6 +919,11 @@ final class SessionStore: ObservableObject {
         scheduleSave()
     }
 
+    /// Closed sessions that were pinned: the pin waits for the session to open again.
+    private func keepPins(of closed: [Session]) {
+        for s in closed where s.pinned { savedPins.insert(s.id) }
+    }
+
     /// The Chrome extension's list of what claude.ai tabs show. A chat or Code session no tab shows any more
     /// was closed; one a tab shows is open, and listed.
     private func applyWebOpen(_ p: HookPayload) {
@@ -929,6 +939,7 @@ final class SessionStore: ObservableObject {
         webOpenHeard = Date()
         let now = Date()
         var list = sessions
+        keepPins(of: list.filter { $0.kind == .web && !open.contains($0.id) })
         list.removeAll { $0.kind == .web && !open.contains($0.id) }
         // A chat whose tab is open but quiet (Juggle just started, say): listed now, named by its page later.
         for chat in chats where !list.contains(where: { $0.id == "web-\(chat)" }) && dismissed["web-\(chat)"] == nil {
@@ -960,11 +971,39 @@ final class SessionStore: ObservableObject {
         let gone = sessions.filter { s in
             let shownBefore = left.contains(s.id) || (!s.desktopKey.isEmpty && left.contains(s.desktopKey))
             let shownNow = keys.contains(s.id) || (!s.desktopKey.isEmpty && keys.contains(s.desktopKey))
-            return shownBefore && !shownNow && !live.contains(s.id)
-        }.map(\.id)
+            // A Code session in the cloud that is still working or asking: claude.ai keeps saying how it
+            // goes (see `mergeWebCode`), and it stays until it settles.
+            let cloudBusy = Self.isCloudCode(s) && s.status != .done
+            return shownBefore && !shownNow && !live.contains(s.id) && !cloudBusy
+        }
         guard !gone.isEmpty else { return }
-        sessions.removeAll { gone.contains($0.id) }
+        keepPins(of: gone)
+        sessions.removeAll { s in gone.contains { $0.id == s.id } }
         scheduleSave()
+    }
+
+    /// A Claude Code session running in the cloud, seen in a window of the desktop app.
+    private static func isCloudCode(_ s: Session) -> Bool {
+        s.id.hasPrefix("desktop-code-session_") || s.desktopKey.hasPrefix("desktop-code-session_")
+    }
+
+    /// claude.ai's state for a cloud Code session whose desktop window moved on: it follows it, and the row
+    /// goes once the session settles, since no window shows it.
+    private func followCloud(_ rowID: String, status: SessionStatus, failed: Bool) {
+        guard let i = sessions.firstIndex(where: { $0.id == rowID }) else { return }
+        let s = sessions[i]
+        guard !desktopShown.contains(s.id), s.desktopKey.isEmpty || !desktopShown.contains(s.desktopKey) else { return }
+        if status == .done {
+            close(rowID, at: Date())
+            return
+        }
+        guard s.status != status else { return }
+        var list = sessions
+        list[i].status = status
+        list[i].failed = failed
+        list[i].since = Date()
+        list[i].lastUpdate = Date()
+        sessions = sorted(list)
     }
 
     /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
@@ -1053,6 +1092,7 @@ final class SessionStore: ObservableObject {
         // (Chrome quit, the extension gone), its tabs are closed as far as Juggle can tell.
         var list = sessions
         if now.timeIntervalSince(webOpenHeard ?? launched) > 90 {
+            keepPins(of: list.filter { $0.kind == .web })
             list.removeAll { $0.kind == .web }
             webOpen = []
         }
