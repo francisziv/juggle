@@ -68,7 +68,7 @@ cd ~/juggle && git pull && bash install.sh   # update
 bash uninstall.sh                                     # remove
 ```
 
-After an update, reload the Chrome extension in `chrome://extensions`, and turn the Accessibility switch on again if you use desktop watching (each build is a new app to macOS).
+After an update, turn the Accessibility switch on again if you use desktop watching (each build is a new app to macOS). The Chrome extension reloads itself within a minute when its files change (from version 0.6; an older one must be reloaded once in `chrome://extensions`).
 
 ## Known limits
 

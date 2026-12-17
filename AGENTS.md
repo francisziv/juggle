@@ -85,7 +85,7 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Updating and removing
 
-- Update: `cd ~/juggle && git pull && bash install.sh`. Then the user reloads the extension in `chrome://extensions` and, if desktop watching is on, turns the Accessibility switch on again.
+- Update: `cd ~/juggle && git pull && bash install.sh`. If desktop watching is on, the user turns the Accessibility switch on again. The Chrome extension reloads itself within a minute when its files change; only one older than 0.6 (see its card in `chrome://extensions`) must be reloaded once by hand.
 - Remove: `bash ~/juggle/uninstall.sh`.
 
 ## Questions users ask
@@ -103,5 +103,5 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 - A Claude Code session shows no live status: send a new prompt in it first. Then test the app with
   `echo '{"session_id":"t","hook_event_name":"UserPromptSubmit","cwd":"/tmp","prompt":"test"}' | ~/.claude/hooks/sessions-hook.sh` (a "test" row should appear; remove it with its ×).
-- claude.ai chats don't appear: the extension must be loaded in the Chrome profile that has claude.ai open, and reloaded (the arrow on its card in `chrome://extensions`) after every update. Only chats open in a tab appear if claude.ai stopped answering the extension's request for the recent chats.
+- claude.ai chats don't appear: the extension must be loaded in the Chrome profile that has claude.ai open, and at version 0.6 or later, which reloads itself after an update (an older one is reloaded once with the arrow on its card in `chrome://extensions`). Only chats open in a tab appear if claude.ai stopped answering the extension's request for the recent chats.
 - Desktop app session not detected: right-click the widget › **Save Claude app debug snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).

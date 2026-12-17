@@ -147,7 +147,8 @@ async function pollCode() {
         status: s.status === "failed" ? "failed" : s.status_bucket || "completed",
         updated_at: at,
       }));
-    await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(), sessions });
+    await post({ hook_event_name: "ExternalCode", source: "Chrome", account: codeAccount, seen: await seenSession(),
+      extension_version: chrome.runtime.getManifest().version, sessions });
   } catch (e) {
     // Signed out of claude.ai, or the address changed: nothing to list.
   } finally {
@@ -155,8 +156,48 @@ async function pollCode() {
   }
 }
 
+// ---- Keeping up with its own files ----
+// The extension is loaded unpacked from the Juggle folder, and Chrome keeps running the files it was
+// loaded with until it is reloaded. So when the folder's files change (an update), it reloads itself:
+// what runs is always what is on disk, within a minute.
+
+const OWN_FILES = ["manifest.json", "background.js", "content.js"];
+
+async function ownFiles() {
+  const texts = await Promise.all(OWN_FILES.map((f) =>
+    fetch(chrome.runtime.getURL(f), { cache: "no-store" }).then((r) => r.text())));
+  return texts.join("\u0000");
+}
+
+// What it was loaded with, noted when it is installed or reloaded (Chrome stops this script when it is
+// idle, so it is kept in storage rather than in a variable).
+async function noteOwnFiles() {
+  try {
+    await chrome.storage.local.set({ loadedFiles: await ownFiles(), loadedAt: Date.now() });
+  } catch (e) { /* checked again next round */ }
+}
+
+async function reloadIfUpdated() {
+  try {
+    const { loadedFiles, loadedAt } = await chrome.storage.local.get(["loadedFiles", "loadedAt"]);
+    if (!loadedFiles) return noteOwnFiles();
+    // (Not twice in a minute, whatever happens.)
+    if (Date.now() - (loadedAt || 0) < 60 * 1000) return;
+    if ((await ownFiles()) !== loadedFiles) {
+      await chrome.storage.local.set({ loadedAt: Date.now() });
+      chrome.runtime.reload();
+    }
+  } catch (e) { /* the files can't be read: keep running */ }
+}
+
+chrome.runtime.onInstalled.addListener(noteOwnFiles);
+
 chrome.alarms.create("code", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((alarm) => { if (alarm.name === "code") pollSoon(); });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== "code") return;
+  reloadIfUpdated();
+  pollSoon();
+});
 chrome.runtime.onStartup.addListener(pollSoon);
 chrome.windows.onFocusChanged.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });
 chrome.tabs.onActivated.addListener(async () => { if (await claudeTabInFront()) pollSoon(); });

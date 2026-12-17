@@ -199,6 +199,8 @@ struct HookPayload: Decodable {
     var visible: Bool?
     /// "ExternalCode": the Claude Code session on the web that the tab in front shows, if any.
     var seen: String?
+    /// "ExternalCode": the version of the Chrome extension that sent it.
+    var extensionVersion: String?
 }
 
 /// One recent claude.ai chat or Claude Code session on the web, as listed by the Chrome extension.
@@ -285,6 +287,8 @@ final class SessionStore: ObservableObject {
     /// When the Chrome extension last listed each Claude Code session on the web. Their state comes from
     /// that list, not from the session's own activity, so a session can be quiet for hours and still be current.
     private var webCodeHeard: [String: Date] = [:]
+    /// The Chrome extension's version, as it last said (written to the system log when it changes).
+    private var extensionVersion = ""
     /// Called when a session stops working: it finished, hit an error, or needs the user.
     var onNotice: ((Session, String) -> Void)?
 
@@ -535,6 +539,10 @@ final class SessionStore: ObservableObject {
     /// The Chrome extension's list of the account's Claude Code sessions on the web (claude.ai/code),
     /// each with its state. It comes every half minute, so a session's state is kept up to date from it.
     private func mergeWebCode(_ p: HookPayload) {
+        if let v = p.extensionVersion, v != extensionVersion {
+            extensionVersion = v
+            NSLog("Juggle: Chrome extension %@", v)
+        }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
