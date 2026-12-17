@@ -800,6 +800,7 @@ final class SessionStore: ObservableObject {
             }
         }
         if atLaunch { wereThinking = [] }
+        Self.dropWindowTwins(&list)
         // Chats seen in a desktop app window learn their account once the accounts are known.
         for i in list.indices where list[i].id.hasPrefix("desktop-") && !list[i].dataDir.isEmpty {
             if let label = accounts.byDataDir[list[i].dataDir], !label.isEmpty { list[i].account = label }
@@ -909,6 +910,7 @@ final class SessionStore: ObservableObject {
                 let stopped = Self.markStopped(&s, before: before)
                 if seen { s.unseen = false }
                 list[i] = s
+                Self.dropWindowTwins(&list)
                 let result = sorted(list)
                 if result != sessions { sessions = result }
                 if stopped, heardFrom.contains(s.id) { onNotice?(s, s.status.label) }
@@ -934,6 +936,18 @@ final class SessionStore: ObservableObject {
         // The same chat or Code session listed from claude.ai in Chrome ("web-<id>") is this row now.
         let web = "web-" + (id.hasPrefix(prefix) ? id.dropFirst(prefix.count) : id.dropFirst("desktop-".count))
         if sessions.contains(where: { $0.id == web }) { sessions.removeAll { $0.id == web } }
+    }
+
+    /// A Code session's window in the Claude app, seen before the session itself was heard of, gets a row
+    /// of its own ("desktop-code-…"). Once the session's row knows that window (its `desktopKey`), the
+    /// window's row is a second row for the same session: it goes, and a pin on it moves to the session.
+    private static func dropWindowTwins(_ list: inout [Session]) {
+        let windows = Set(list.compactMap { $0.desktopKey.isEmpty || $0.desktopKey == $0.id ? nil : $0.desktopKey })
+        guard list.contains(where: { windows.contains($0.id) }) else { return }
+        for twin in list where windows.contains(twin.id) && twin.pinned {
+            if let i = list.firstIndex(where: { $0.desktopKey == twin.id && $0.id != twin.id }) { list[i].pinned = true }
+        }
+        list.removeAll { windows.contains($0.id) }
     }
 
     /// The desktop app copy that showed these sessions quit: nothing in it is running any more.
