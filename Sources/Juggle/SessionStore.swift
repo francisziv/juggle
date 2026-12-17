@@ -287,6 +287,9 @@ final class SessionStore: ObservableObject {
     private var wereThinking = Set<String>()
     private var scannedOnce = false
     private var housekeeping: Timer?
+    private var exitWatch: Timer?
+    /// Claude Code sessions whose process was running at the last look (see `watchExits`).
+    private var running = Set<String>()
     private var saveWork: DispatchWorkItem?
     private let history = HistoryScanner()
     private var accounts = AccountBook()
@@ -310,6 +313,10 @@ final class SessionStore: ObservableObject {
         housekeeping = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.tidy()
         }
+        exitWatch = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            self?.watchExits()
+        }
+        exitWatch?.tolerance = 1
         // Sessions already on this Mac are listed right away, then the list is refreshed every minute.
         history.onResult = { [weak self] found, book in
             guard let self else { return }
@@ -459,8 +466,17 @@ final class SessionStore: ObservableObject {
                 s.failed = true
             }
         case "SessionEnd":
-            // Closed, but it stays listed until its 24 hours are over.
-            update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            // Closed (its tab or terminal was closed, or it exited): it leaves the list, as a removed row
+            // does, and comes back only if it is resumed.
+            // A pinned one stays, finished: pinning says "I want this one around".
+            if sessions.first(where: { $0.id == id })?.pinned == true {
+                update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            } else {
+                close(id, at: now)
+            }
+        case "ExternalClosed":
+            // The last Chrome tab showing a claude.ai chat was closed: the same as above, for a chat.
+            ended(id, at: now)
         case "ExternalStatus":
             // A claude.ai tab in Chrome: the extension sends its status, title and URL directly.
             let status: SessionStatus
@@ -469,6 +485,7 @@ final class SessionStore: ObservableObject {
             case "waiting": status = .waiting
             default: status = .done
             }
+            if staysRemoved(id, status: status) { return }
             upsert(id, payload: p, headers: headers, now: now, hooked: false, seen: p.visible == true) { s in
                 s.status = status
                 Self.setExternalTitle(&s, p.title ?? "")
@@ -711,11 +728,54 @@ final class SessionStore: ObservableObject {
     /// without your having looked at them: clearing is for what you are done with.
     func clearDone() { dismiss { $0.status == .done && !$0.pinned && !$0.unseen } }
 
+    /// Removes every row, pinned ones too. Each comes back only if its session has new activity.
+    func clearAll() { dismiss { _ in true } }
+
     private func dismiss(where shouldRemove: (Session) -> Bool) {
         let now = Date()
         for s in sessions where shouldRemove(s) { dismissed[s.id] = now }
         sessions.removeAll(where: shouldRemove)
+        // At once, not a second later: a removal should hold even if Juggle is stopped right after.
+        saveNow()
+    }
+
+    /// A session that ended. Claude Code may still write the end into the session's file just after the
+    /// hook, which would count as new activity for the scan of those files; a few seconds' grace covers it.
+    private func close(_ id: String, at now: Date) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        dismissed[id] = now.addingTimeInterval(10)
+        sessions.removeAll { $0.id == id }
+        saveNow()
+    }
+
+    /// Every few seconds: a Claude Code session whose process was running and is gone has ended, even if
+    /// its SessionEnd hook never came (closing its tab in an editor such as Cursor or VS Code stops the
+    /// process without it). It is closed like an ended one. Only sessions seen running while Juggle is open.
+    private func watchExits() {
+        let live = Set(liveSessions(in: HistoryScanner.configDirs()).map(\.id))
+        let now = Date()
+        for id in running.subtracting(live) { ended(id, at: now) }
+        running = live
+    }
+
+    /// A session whose tab or process is gone: it leaves the list (see `close`). A pinned one stays,
+    /// finished, and quietly: it was closed, it didn't finish a task.
+    private func ended(_ id: String, at now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        guard sessions[i].pinned else { return close(id, at: now) }
+        guard sessions[i].status != .done else { return }
+        var list = sessions
+        list[i].status = .done
+        list[i].since = now
+        sessions = sorted(list)
         scheduleSave()
+    }
+
+    /// A report from a Chrome tab or a desktop app window about a row the user removed. Those report
+    /// every chat they show, again each time Juggle starts, "done" included; only a chat that works or
+    /// asks for something has new activity, and brings its row back.
+    private func staysRemoved(_ id: String, status: SessionStatus) -> Bool {
+        dismissed[id] != nil && status == .done
     }
 
     func requestDesktopPermission() { desktopWatcher?.requestPermission() }
@@ -760,6 +820,9 @@ final class SessionStore: ObservableObject {
                 return
             }
         }
+        // (A Code session's row may be listed, and removed, under its own id rather than the window's.)
+        if staysRemoved(id, status: status)
+            || id.hasPrefix(prefix) && staysRemoved(String(id.dropFirst(prefix.count)), status: status) { return }
         var p = HookPayload()
         p.sessionId = id
         upsert(id, payload: p, headers: [:], now: Date(), hooked: false, seen: seen) { s in
