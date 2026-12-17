@@ -42,6 +42,11 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         show.keyEquivalentModifierMask = [.control, .option]
         menu.addItem(.separator())
 
+        add(to: menu, "Show As")
+        add(to: menu, "Side Strip", #selector(showStrip)).state = panel.style == .strip ? .on : .off
+        add(to: menu, "Round Button", #selector(showButton)).state = panel.style == .button ? .on : .off
+        menu.addItem(.separator())
+
         add(to: menu, "List")
         add(to: menu, "Opens on Hover", #selector(listOnHover)).state = panel.keepListOpen ? .off : .on
         add(to: menu, "Always Open", #selector(listAlwaysOpen)).state = panel.keepListOpen ? .on : .off
@@ -64,6 +69,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleWidget() { panel.toggleVisibility() }
+    @objc private func showStrip() { panel.style = .strip }
+    @objc private func showButton() { panel.style = .button }
     @objc private func listOnHover() { panel.keepListOpen = false }
     @objc private func listAlwaysOpen() { panel.keepListOpen = true }
     @objc private func clearFinished() { store.clearDone() }

@@ -70,6 +70,14 @@ final class HoverHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+/// What Juggle keeps on screen.
+enum WidgetStyle: String {
+    /// A narrow strip at the screen's edge with an icon per session.
+    case strip
+    /// A round button that can sit anywhere.
+    case button
+}
+
 /// One pop-up: a session that just stopped, and what happened.
 struct ToastItem: Identifiable, Equatable {
     let id = UUID()
@@ -113,6 +121,17 @@ final class PanelController: ObservableObject {
             guard keepListOpen != oldValue else { return }
             UserDefaults.standard.set(keepListOpen, forKey: "keepListOpen")
             if keepListOpen { setExpanded(true) } else { hoverChanged() }
+        }
+    }
+    /// What stays on screen: the side strip (an icon per session, at the screen's edge) or the round button.
+    @Published var style = WidgetStyle(rawValue: UserDefaults.standard.string(forKey: "widgetStyle") ?? "") ?? .strip {
+        didSet {
+            guard style != oldValue else { return }
+            UserDefaults.standard.set(style.rawValue, forKey: "widgetStyle")
+            setExpanded(false, animated: false)
+            hideToast()
+            layout()
+            if keepListOpen { setExpanded(true) }
         }
     }
     /// The widget is on screen (it can be hidden from the menu bar, its own menu, or with ⌃⌥J).
@@ -184,7 +203,7 @@ final class PanelController: ObservableObject {
         // The list draws its own shadow, so the shadow moves and fades with it.
         listPanel.hasShadow = false
 
-        let buttonHost = HoverHostingView(rootView: WidgetButton(store: store, controller: self))
+        let buttonHost = HoverHostingView(rootView: WidgetView(store: store, controller: self))
         buttonHost.sizingOptions = []
         buttonHost.hoverInset = Metrics.badgeRoom
         buttonHost.onHover = { [weak self] inside in
@@ -241,6 +260,12 @@ final class PanelController: ObservableObject {
     /// A click on the button. With the list kept open there is nothing to toggle.
     func toggle() {
         if !keepListOpen { setExpanded(!expanded) }
+    }
+
+    /// A click on a session's icon in the side strip.
+    func open(_ session: Session) {
+        if !keepListOpen { setExpanded(false) }
+        store.jump(to: session)
     }
 
     /// Hide the whole widget, or bring it back (menu bar, keyboard shortcut, right-click menu).
@@ -347,6 +372,16 @@ final class PanelController: ObservableObject {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return CATransform3DIdentity }
         let frame = layer.frame, room = Metrics.shadowRoom
         let scale: CGFloat = 0.96, slide: CGFloat = 8
+        if style == .strip {
+            // Beside the strip: the list shrinks toward the strip's top and slides toward it.
+            let yUp = !(layer.superlayer?.contentsAreFlipped() ?? false)
+            let pivot = CGPoint(x: alignRight ? frame.maxX - room : frame.minX + room,
+                                y: yUp ? frame.maxY - room - Metrics.strip / 2 : frame.minY + room + Metrics.strip / 2)
+            var t = CATransform3DMakeScale(scale, scale, 1)
+            t.m41 = (pivot.x - layer.position.x) * (1 - scale) + (alignRight ? slide : -slide)
+            t.m42 = (pivot.y - layer.position.y) * (1 - scale)
+            return t
+        }
         // Layers count y upward unless a parent is flipped.
         let yUp = !(layer.superlayer?.contentsAreFlipped() ?? false)
         let buttonIsLow = listAbove == yUp
@@ -463,6 +498,10 @@ final class PanelController: ObservableObject {
         if screenID == nil { screenID = Self.id(of: screen) }
         let visible = screen.visibleFrame
         let d = Metrics.circle, inset = Metrics.edge
+        if style == .strip {
+            layoutStrip(in: visible)
+            return
+        }
 
         // The round button: at its saved place, always fully on screen.
         let cx = min(max(visible.minX + visible.width * xFraction, visible.minX + inset + d / 2), visible.maxX - inset - d / 2)
@@ -503,9 +542,40 @@ final class PanelController: ObservableObject {
         if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
     }
 
-    // MARK: - The brief pop-up
+    /// The side strip: on the screen's left or right edge (the nearer one to where it was dropped), at the
+    /// height it was dropped at. The list opens beside it, level with its top.
+    private func layoutStrip(in visible: NSRect) {
+        let inset = Metrics.edge, width = Metrics.strip
+        let strip = store.stripSessions()
+        let height = Metrics.stripHeight(icons: strip.shown.count, more: strip.hidden > 0)
+        let right = xFraction > 0.5
+        if right != alignRight { alignRight = right }
+        let cy = min(max(visible.minY + visible.height * yFraction, visible.minY + inset + height / 2), visible.maxY - inset - height / 2)
+        circleRect = NSRect(x: right ? visible.maxX - inset - width : visible.minX + inset,
+                            y: (cy - height / 2).rounded(), width: width, height: height)
+        let stripFrame = circleRect.insetBy(dx: -Metrics.badgeRoom, dy: -Metrics.badgeRoom)
+        if panel.frame != stripFrame { panel.setFrame(stripFrame, display: true) }
 
-    /// A session just finished, hit an error or needs the user: say so next to the closed widget.
+        guard expanded else { return }
+        let rows = Metrics.rowsHeight(store.groupSizes, pinned: store.pinnedCount)
+        let cards = CGFloat((store.firstWaiting != nil ? 1 : 0) + (store.desktopNeedsPermission ? 1 : 0))
+            * (Metrics.cardTop + Metrics.card)
+        let fixed = Metrics.header + Metrics.search + cards + Metrics.bottom
+        let room = (visible.height - 2 * inset).rounded(.down)
+        let listHeight = max(min(fixed + rows, Metrics.maxListHeight, room), fixed + Metrics.row)
+        let scroll = listHeight - fixed
+        if scroll != scrollHeight { scrollHeight = scroll }
+        let listRect = NSRect(
+            x: right ? circleRect.minX - Metrics.gap - Metrics.listWidth : circleRect.maxX + Metrics.gap,
+            // Level with the strip's top, moved up only as far as the screen's bottom edge demands.
+            y: max(min(circleRect.maxY, visible.maxY - inset) - listHeight, visible.minY + inset).rounded(),
+            width: Metrics.listWidth,
+            height: listHeight
+        )
+        let frame = listRect.insetBy(dx: -Metrics.shadowRoom, dy: -Metrics.shadowRoom)
+        if listPanel.frame != frame { listPanel.setFrame(frame, display: true) }
+    }
+
     // MARK: - Pop-ups
 
     /// How long a pop-up stays.
@@ -593,10 +663,24 @@ final class PanelController: ObservableObject {
         let visible = screen.visibleFrame
         let spread = expanded ?? toast.expanded
         let tallest = ToastStack.height(count: ToastStack.limit, expanded: true)
-        let above = circleRect.maxY + Metrics.gap + tallest <= visible.maxY - Metrics.edge
-        if toast.above != above { toast.above = above }
         let height = max(ToastStack.height(count: count, expanded: spread),
                          toastPanel.isVisible ? ToastStack.height(count: toast.items.count, expanded: toast.expanded) : 0)
+        if style == .strip {
+            // Beside the strip, from its top down (from its bottom up when there is no room below).
+            let down = circleRect.maxY - tallest >= visible.minY + Metrics.edge
+            if toast.above == down { toast.above = !down }
+            let stack = NSRect(
+                x: alignRight ? circleRect.minX - Metrics.gap - Metrics.toastWidth : circleRect.maxX + Metrics.gap,
+                y: down ? circleRect.maxY - height : circleRect.minY,
+                width: Metrics.toastWidth,
+                height: height
+            )
+            let frame = stack.insetBy(dx: -Metrics.toastRoom, dy: -Metrics.toastRoom)
+            if toastPanel.frame != frame { toastPanel.setFrame(frame, display: true) }
+            return
+        }
+        let above = circleRect.maxY + Metrics.gap + tallest <= visible.maxY - Metrics.edge
+        if toast.above != above { toast.above = above }
         let x = circleRect.midX > visible.midX ? circleRect.maxX - Metrics.toastWidth : circleRect.minX
         let stack = NSRect(
             x: min(max(x, visible.minX + Metrics.edge), visible.maxX - Metrics.edge - Metrics.toastWidth),
@@ -626,6 +710,18 @@ final class PanelController: ObservableObject {
 enum Metrics {
     /// The round button.
     static let circle: CGFloat = 56
+    /// The side strip: its width, its icons, the room between and around them, and how many it shows.
+    static let strip: CGFloat = 44
+    static let stripIcon: CGFloat = 28
+    static let stripSpacing: CGFloat = 6
+    static let stripPad: CGFloat = 8
+    static let stripMark: CGFloat = 28
+    static let stripMore: CGFloat = 14
+    static let stripLimit = 10
+
+    static func stripHeight(icons: Int, more: Bool) -> CGFloat {
+        2 * stripPad + stripMark + CGFloat(icons) * (stripSpacing + stripIcon) + (more ? stripSpacing + stripMore : 0)
+    }
     /// Room around the button, inside its window, for the count that sits on its rim.
     static let badgeRoom: CGFloat = 8
     /// Between the button and the list or pop-up.

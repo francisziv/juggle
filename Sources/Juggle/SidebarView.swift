@@ -41,6 +41,73 @@ struct ListWindowView: View {
     }
 }
 
+/// What stays on screen: the side strip or the round button.
+struct WidgetView: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var controller: PanelController
+
+    var body: some View {
+        ZStack {
+            switch controller.style {
+            case .strip: SideStrip(store: store, controller: controller)
+            case .button: WidgetButton(store: store, controller: controller)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The side strip: Juggle's mark and one icon per session, always in view at the screen's edge.
+/// Hover it to open the list beside it; click an icon to go straight to that session; drag it up or
+/// down, or across to the other edge.
+struct SideStrip: View {
+    @ObservedObject var store: SessionStore
+    @ObservedObject var controller: PanelController
+
+    var body: some View {
+        let strip = store.stripSessions()
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(spacing: Metrics.stripSpacing) {
+            JuggleMark(working: store.thinkingCount)
+                .frame(width: Metrics.stripMark, height: Metrics.stripMark)
+            ForEach(strip.shown) { session in
+                StatusDot(status: session.status, size: Metrics.stripIcon)
+                    .id(session.status) // restart the animation when the status changes
+                    .overlay(alignment: .topTrailing) {
+                        if session.unseen {
+                            Circle().fill(Theme.claude)
+                                .frame(width: 8, height: 8)
+                                .padding(1.5)
+                                .background(Circle().fill(Theme.panel))
+                                .offset(x: 2, y: -2)
+                        }
+                    }
+                    .contentShape(Circle())
+                    .onTapGesture { controller.open(session) }
+                    .help(session.title)
+            }
+            if strip.hidden > 0 {
+                Text("+\(strip.hidden)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(Theme.secondary)
+                    .frame(height: Metrics.stripMore)
+            }
+        }
+        .padding(.vertical, Metrics.stripPad)
+        .frame(width: Metrics.strip)
+        .background(shape.fill(Theme.panel))
+        .overlay(shape.strokeBorder(store.waitingCount > 0 ? Theme.violet : Theme.ring, lineWidth: 1))
+        .contentShape(shape)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .onChanged { _ in controller.dragChanged() }
+                .onEnded { _ in controller.dragEnded() }
+        )
+        .contextMenu { WidgetMenu(store: store, controller: controller) }
+        .padding(Metrics.badgeRoom)
+    }
+}
+
 /// The closed widget: drag it anywhere, hover it to open the list.
 /// It juggles one ball per working session and counts the sessions that changed unseen.
 struct WidgetButton: View {
@@ -120,6 +187,9 @@ struct WidgetMenu: View {
         Button("Clear finished sessions") { store.clearDone() }
         Button("Hide widget (⌃⌥J)") { controller.toggleVisibility() }
         Toggle("Keep the list open", isOn: $controller.keepListOpen)
+        Button(controller.style == .strip ? "Show as a round button" : "Show as a side strip") {
+            controller.style = controller.style == .strip ? .button : .strip
+        }
         Toggle("Watch Claude desktop chats (beta)", isOn: $store.watchDesktop)
         Button("Save Claude app debug snapshot") { store.saveDesktopDebugSnapshot() }
         Divider()

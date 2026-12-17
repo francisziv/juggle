@@ -1,6 +1,6 @@
 # Juggle
 
-Juggle your Claude sessions without dropping one. A small round widget for macOS that lists every Claude session of the last 24 hours in one place, grouped by where it runs and by account: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
+Juggle your Claude sessions without dropping one. A small widget for macOS that lists every Claude session of the last 24 hours in one place, grouped by where it runs and by account: what it's about, and whether it is **thinking**, **needs you**, or **done**. Click a session to jump to its window or tab, or to open it again if it was closed.
 
 Unofficial community project, not affiliated with Anthropic.
 
@@ -37,17 +37,18 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 ## Use
 
-- The widget is a round button. Drag it anywhere, on any screen; it stays where you drop it.
-- Hover it to open the list above it (below, when there's no room above). Type in the search box to filter; Esc clears it. To keep the list open all the time instead, choose **Always Open** in the menu bar icon's menu.
+- The widget is a narrow strip at the edge of the screen with one icon per session: working, needs you, or done, with an orange dot on those that changed unseen. Drag it up or down, or across to the other edge. With more than ten sessions it keeps the ones that matter most (needs you, working, unseen, pinned) and counts the rest. Click an icon to go straight to that session.
+- Prefer something smaller? Choose **Round Button** in the menu bar icon's menu: one round button that can sit anywhere on any screen, and the list opens above or below it.
+- Hover it to open the list beside it. Type in the search box to filter; Esc clears it. To keep the list open all the time instead, choose **Always Open** in the menu bar icon's menu.
 - Click a session to jump to it. A session running in iTerm or Terminal comes forward in its own tab (the first time, macOS asks whether Juggle may control that terminal). A terminal session that was closed is continued (`claude --resume`, under the account it belongs to) in a new tab of the terminal you use: iTerm or Terminal. A Code session of the desktop app opens in the app.
 - Click the **×** on a row to remove it. It comes back only if that session is active again. Sessions leave the list by themselves 24 hours after their last activity.
 - Click a group's name to fold the group away; folded, its header says how many of its sessions need you, are working, or changed unseen. Searching looks inside folded groups too.
 - Pin a session (the pin button on its row, or right-click) to keep it at the top of the list, above the groups, with a note of where it lives. A pinned session stays in the list until you unpin it.
-- When a session finishes, hits an error or needs you while the list is closed, its line pops up next to the button for a few seconds. Several stack up, the newest in front; put the mouse on them to spread them out and hold them there. Click one to go to its session, or drag it to the right to dismiss it.
-- The number on the button counts sessions that changed and that you haven't gone to yet. Those rows carry an orange dot until you click them or send them a new message.
-- The button's icon juggles one ball per session that is working (none when nothing is), and its ring turns violet while one needs you.
+- When a session finishes, hits an error or needs you while the list is closed, its line pops up next to the widget for a few seconds. Several stack up, the newest in front; put the mouse on them to spread them out and hold them there. Click one to go to its session, or drag it to the right to dismiss it.
+- Sessions that changed and that you haven't gone to yet carry an orange dot, in the strip and in the list, until you click them or send them a new message. The round button shows their number on its rim.
+- Juggle's mark juggles one ball per session that is working (none when nothing is), and the widget's outline turns violet while one needs you.
 - Press **Control+Option+J** anywhere to hide the widget, and again to bring it back. Opening Juggle again from Spotlight also brings it back.
-- Juggle's icon in the menu bar shows how many sessions need you. Its menu hides the widget or shows it again, switches the list between opening on hover and always open, and has the other options (clear finished, desktop watching, quit). Right-clicking the widget gives the same options. A widget you hid stays hidden the next time Juggle starts.
+- Juggle's icon in the menu bar shows how many sessions need you. Its menu hides the widget or shows it again, switches between the side strip and the round button and between a list that opens on hover and one that is always open, and has the other options (clear finished, desktop watching, quit). Right-clicking the widget gives the same options. A widget you hid stays hidden the next time Juggle starts.
 
 ## Privacy
 

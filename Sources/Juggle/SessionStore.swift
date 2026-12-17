@@ -232,6 +232,22 @@ final class SessionStore: ObservableObject {
     }
 
     var pinnedCount: Int { sessions.filter(\.pinned).count }
+
+    /// The sessions the side strip shows an icon for, in the list's order, and how many it leaves out.
+    /// When there are too many, the ones that matter most stay: needs you, working, changed unseen, pinned.
+    func stripSessions(limit: Int = Metrics.stripLimit) -> (shown: [Session], hidden: Int) {
+        guard sessions.count > limit else { return (sessions, 0) }
+        func rank(_ s: Session) -> Int {
+            if s.status == .waiting { return 0 }
+            if s.status == .thinking { return 1 }
+            if s.unseen { return 2 }
+            return s.pinned ? 3 : 4
+        }
+        let keep = Set(sessions.enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+            .prefix(limit).map(\.element.id))
+        return (sessions.filter { keep.contains($0.id) }, sessions.count - limit)
+    }
     var onChange: (() -> Void)?
     /// Sessions a browser tab or the desktop app's window has reported on since Juggle started. Those two
     /// repeat where a session stands; a hook event says something happened. So their first report is only
