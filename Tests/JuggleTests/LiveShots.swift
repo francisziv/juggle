@@ -82,7 +82,7 @@ final class LiveShots: XCTestCase {
         session("chatgpt-l5", "Bump every crate in the workspace", .waiting, minutes: 1, app: ChatGPTWatcher.bundleID, source: "Codex",
                 live: .allow("edits", "14 files")),
         session("l6", "Fix the flaky checkout test", .thinking, minutes: 3, cwd: "~/code/storefront", app: iterm, account: work,
-                live: CommandPhrase.activity("npx jest --runInBand")),
+                live: CommandPhrase.activity("jest --runInBand")),
     ]
 
     // MARK: - The pictures

@@ -123,7 +123,7 @@ struct SetupRowView: View {
                 if let ask = row.ask {
                     Self.code(ask)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(SetupInk.ask)
+                        .ink(.ask)
                         .lineLimit(1)
                         .transition(.opacity)
                 }
@@ -261,11 +261,4 @@ struct SetupSpinner: View {
         .frame(width: 13, height: 13)
         .accessibilityLabel("Working")
     }
-}
-
-// swiftlint:disable:next todo
-/// The text of something asked of you. TODO(integrator): this is `Ink.ask` (spec §1.2), which the live-line
-/// work adds to `Theme.swift`; use that once both are in, and drop this.
-enum SetupInk {
-    static var ask: Color { Theme.glassAvailable ? Color(hex: 0xCDBFFF) : Theme.violetText }
 }

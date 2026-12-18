@@ -64,7 +64,8 @@ extension HookInstaller {
     /// there.
     ///
     /// Codex keeps its trust in ~/.codex/config.toml, under `hooks.state."<hooks.json path>:<event>:<group>:<entry>"`,
-    /// as a `trusted_hash` (the place in the file is the key; the hash is of the entry). Juggle only looks for that
+    /// as a `trusted_hash` (the place in the file is the key; the hash is of the entry: `hook_key` and
+    /// `hook_states_from_stack` in codex-rs/hooks, read at openai/codex 0663e03). Juggle only looks for that
     /// key with a `trusted_hash`, or `enabled = false` (the user turned it off in Codex: nothing to ask then). It
     /// never works out the hash and never writes the record.
     func codexHookAwaitingApproval() -> Bool {
@@ -106,7 +107,8 @@ extension HookInstaller {
     /// (`"<key>" = { trusted_hash = … }`, `"<key>".trusted_hash = …`).
     static func codexState(of key: String, in config: String) -> Bool {
         let lines = config.components(separatedBy: .newlines)
-        let quoted = ["\"\(key)\"", "'\(key)'"]
+        // (Codex builds the key from where the hooks file is; its own tests also show a "file:" form.)
+        let quoted = [key, "file:" + key].flatMap { ["\"\($0)\"", "'\($0)'"] }
         func settles(_ text: some StringProtocol) -> Bool {
             let flat = text.replacingOccurrences(of: " ", with: "")
             return flat.contains("trusted_hash=") || flat.contains("enabled=false")

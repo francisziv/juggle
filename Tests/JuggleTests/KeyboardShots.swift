@@ -108,6 +108,14 @@ final class KeyboardShots: XCTestCase {
             try write(Scene(light: light, list: KeyList(groups: Self.mixed, selected: nil, keyboard: false)),
                       "list-mixed-\(light ? "light" : "dark")-backdrop.png")
         }
+        // A long ask, cut, on the selected row: the text fades under ↩, the time still in sight.
+        let long = [SessionGroup(label: "CLI · \(Self.work)", sessions: [
+            Self.session("long", "Clean up old build artifacts in every package", .waiting, minutes: 2, cwd: "~/code/storefront",
+                         app: Self.iterm, account: Self.work, live: .allow("Bash", "find . -name *.o -mtime +30 -exec", cut: true)),
+            Self.session("b2", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api", app: Self.iterm,
+                         account: Self.work, live: .doing("Editing", "RateLimiter.swift", file: true)),
+        ])]
+        try write(Scene(light: false, list: KeyList(groups: long, selected: "long")), "list-keyboard-long-ask.png")
         // A pinned row selected: ↩ takes the pin's place.
         try write(Scene(light: false, list: KeyList(groups: Self.pinned, selected: "p")), "list-keyboard-pinned.png")
     }
@@ -120,13 +128,25 @@ final class KeyboardShots: XCTestCase {
         }
     }
 
+    @MainActor private static var calmFace: WidgetMotion {
+        let motion = WidgetMotion()
+        motion.update([BallSession(id: "w1", status: .thinking, since: 0), BallSession(id: "w2", status: .thinking, since: 0)],
+                      now: 0, reduceMotion: false)
+        return motion
+    }
+
     @MainActor func testNothingNeedsYou() throws {
         let size = CGSize(width: 520, height: 200)
         let button = CGRect(x: size.width - 40 - Metrics.circle, y: size.height - 40 - Metrics.circle, width: Metrics.circle, height: Metrics.circle)
         let view = ZStack(alignment: .topLeading) {
             Backdrop(size: size, light: false)
-            Circle().fill(Theme.glassDim).overlay(Circle().strokeBorder(Theme.ring, lineWidth: 2))
-                .frame(width: button.width, height: button.height).offset(x: button.minX, y: button.minY)
+            // The round button as it stands with two working and nothing waiting, from one frame of its real face.
+            ZStack {
+                Circle().fill(Theme.glassDim)
+                Circle().fill(Theme.glassSheen)
+                WidgetFace.face(Self.calmFace.frame(at: 0, markTime: 2.0), markTime: 2.0)
+            }
+            .frame(width: button.width, height: button.height).offset(x: button.minX, y: button.minY)
             // `QuietPill` on glass as `Surface` draws it (the renderer can't draw real glass).
             QuietPill.label("Nothing needs you")
                 .background(Capsule().fill(Theme.glassSheen))

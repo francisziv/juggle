@@ -179,6 +179,7 @@ final class HookInstallerCodexTests: XCTestCase {
         """))
         XCTAssertTrue(HookInstaller.codexState(of: key, in: "[hooks]\nstate.\"\(key)\".trusted_hash = \"sha256:b\""))
         XCTAssertTrue(HookInstaller.codexState(of: key, in: "[hooks.state.\"\(key)\"]\nenabled = false"), "turned off in Codex")
+        XCTAssertTrue(HookInstaller.codexState(of: key, in: "[hooks.state.\"file:\(key)\"]\ntrusted_hash = \"sha256:b\""))
         // Another key's line, a comment, or a key with more after it settle nothing.
         XCTAssertFalse(HookInstaller.codexState(of: key, in: """
         [hooks.state]
