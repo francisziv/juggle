@@ -136,7 +136,7 @@ enum CommandPhrase {
     /// The command as an ask names it: flags kept (`-rf` matters), quoted strings as "…", secrets dropped
     /// or hidden, URLs as their host, paths in the user's home without the user's name.
     static func forAsk(_ command: String) -> String {
-        let line = LiveWording.clean(command)
+        let line = hidingSubstitutions(LiveWording.clean(command))
         var words: [String] = []
         var skipNext = false
         var program = ""
@@ -145,21 +145,56 @@ enum CommandPhrase {
             if skipNext { skipNext = false; continue }
             let w = t.text
             if t.quoted { words.append("…"); continue }
-            if program.isEmpty, isSetting(w) { continue } // NAME=value before the program
+            if !w.hasPrefix("-"), isSetting(w) { continue } // NAME=value, before the program or after it
             if program.isEmpty { program = (w as NSString).lastPathComponent }
-            if secretFlags.contains(w) || (loginPrograms.contains(program) && (w == "-u" || w == "-p")) {
+            let login = loginPrograms.contains(program)
+            if secretFlags.contains(w) || (login && (w == "-u" || w == "-p")) {
                 words.append(w)
                 skipNext = true
+                continue
+            }
+            // A secret stuck to its flag: -psecret, -uyou:pw, -HAuthorization:…
+            if w.count > 2, !w.hasPrefix("--"), let flag = Optional(String(w.prefix(2))),
+               flag == "-H" || (login && (flag == "-u" || flag == "-p")) {
+                words.append(flag)
                 continue
             }
             if namesSecret(w) || (w.hasPrefix("-") && isSetting(w) && secretFlags.contains(String(w.prefix { $0 != "=" }))) {
                 continue
             }
             if isURL(w) { words.append(host(w) ?? "…"); continue }
+            if w.contains("://") { // --url=https://you:token@host/x
+                let name = w.firstIndex(of: "=").map { String(w[...$0]) } ?? ""
+                let value = name.isEmpty ? w : String(w.dropFirst(name.count))
+                words.append(name + (isURL(value) ? host(value) ?? "…" : "…"))
+                continue
+            }
             if looksLikeKey(w) { words.append("•••"); continue }
             words.append(LiveWording.withoutHome(w))
         }
         return words.joined(separator: " ")
+    }
+
+    /// The command with what runs inside it (`$(…)`, `` `…` ``, `<(…)`) shown as "…": its words are a
+    /// command of their own, with secrets of their own.
+    static func hidingSubstitutions(_ line: String) -> String {
+        var out = ""
+        var chars = Array(line)[...]
+        while let c = chars.popFirst() {
+            if c == "`" {
+                out += "`…`"
+                if let end = chars.firstIndex(of: "`") { chars = chars[(end + 1)...] } else { chars = [] }
+            } else if "$<>".contains(c), chars.first == "(" {
+                out += c == "$" ? "$(…)" : "…" // (a "<" would read as a redirection)
+                var depth = 0
+                while let d = chars.popFirst() {
+                    if d == "(" { depth += 1 } else if d == ")" { depth -= 1; if depth == 0 { break } }
+                }
+            } else {
+                out.append(c)
+            }
+        }
+        return out
     }
 
     // MARK: - What a running command does
@@ -174,7 +209,7 @@ enum CommandPhrase {
     /// before any pipe or redirection, without NAME=value or wrappers (`sudo`, `timeout 60`, …); a
     /// `bash -c '…'` is looked into once.
     static func core(_ command: String, unwrap: Bool = true) -> [Token]? {
-        var all = tokens(LiveWording.clean(command))
+        var all = tokens(hidingSubstitutions(LiveWording.clean(command)))
         // A heredoc and what follows it is a script handed over: not a command to name.
         if let i = all.firstIndex(where: { $0.kind == .op && $0.text == "<<" }) { all = Array(all[..<i]) }
         var segments: [[Token]] = [[]]
@@ -220,10 +255,13 @@ enum CommandPhrase {
             rest = rest.drop { $0 != script }.dropFirst()
         }
         var parts = [program]
+        var skipNext = false
         for t in rest where parts.count < 3 {
             let w = t.text
+            if skipNext { skipNext = false; continue }
+            if secretFlags.contains(w) || (loginPrograms.contains(program) && (w == "-u" || w == "-p")) { skipNext = true }
             if t.kind == .op || t.quoted || w.isEmpty || w.hasPrefix("-") || w.hasPrefix("$") || w.contains("=")
-                || isURL(w) || looksLikeKey(w) || namesSecret(w) || w.contains("`") { continue }
+                || isURL(w) || looksLikeKey(w) || namesSecret(w) || w.contains("`") || w == "…" { continue }
             parts.append(w.contains("/") ? (w as NSString).lastPathComponent : w)
         }
         var text = ""

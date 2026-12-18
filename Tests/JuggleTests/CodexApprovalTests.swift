@@ -119,6 +119,50 @@ final class CodexApprovalTests: XCTestCase {
         XCTAssertEqual(CodexApproval.judge(&linked, turn: t, now: start.addingTimeInterval(20)), .waiting)
     }
 
+    func testAnAnswerAtOnceThenALongAutoApprovedCallDoesNot() throws {
+        // Answered within a second; the next call (approved by the rules, no question) runs a minute.
+        let t = try turn([event("task_started", at: 1), context("user", at: 1), command("call_1", "git status", at: 2),
+                          output("call_1", at: 3.5), command("call_2", "cargo build --release", at: 4)])
+        XCTAssertEqual(judge(request(at: 2.5), t, at: 10), .over)
+        XCTAssertEqual(judge(request(at: 2.5), t, at: 60), .over)
+    }
+
+    func testALongCallBesideTheAnsweredOneDoesNot() throws {
+        // Two calls at once: the one asked about was answered and ended, the other runs on with no question.
+        let t = try turn([event("task_started", at: 1), context("user", at: 1), command("call_1", "cargo build", at: 2),
+                          command("call_2", "curl example.com", at: 2), output("call_2", at: 4)])
+        XCTAssertEqual(judge(request(at: 2.5), t, at: 30), .over)
+    }
+
+    func testWithSeveralCallsOpenItWaitsOnlyWhileAllAre() throws {
+        let both = try turn([event("task_started", at: 1), context("user", at: 1), command("call_1", "make", at: 2),
+                             command("call_2", "make check", at: 2)])
+        XCTAssertEqual(judge(request(at: 2.5), both, at: 3), .notYet)
+        XCTAssertEqual(judge(request(at: 2.5), both, at: 10), .waiting)
+        // One of them ended: it may have been the one asked about.
+        let one = try turn([event("task_started", at: 1), context("user", at: 1), command("call_1", "make", at: 2),
+                            command("call_2", "make check", at: 2), output("call_1", at: 12)])
+        XCTAssertEqual(judge(request(at: 2.5), one, at: 13), .over)
+        // A call of an earlier step, ended before the request, is not one it can be about.
+        let earlier = try turn([event("task_started", at: 1), context("user", at: 1), command("call_0", "ls", at: 2),
+                                output("call_0", at: 3), command("call_1", "make", at: 5)])
+        XCTAssertEqual(earlier?.calls.map(\.id), ["call_0", "call_1"])
+        XCTAssertEqual(earlier?.calls.first?.ended, start.addingTimeInterval(3))
+        XCTAssertEqual(judge(request(at: 5.5), earlier, at: 15), .waiting)
+    }
+
+    func testATurnCutOffWithoutAnEndStopsAsking() throws {
+        // Codex was quit while it waited: the file never says the turn ended. Once the watcher stops counting
+        // the session as working, neither the question nor the approval shows.
+        let t = try turn([event("task_started", at: 1), context("user", at: 1), command("call_1", "make", at: 2),
+                          item(#"{"type":"function_call","name":"request_user_input","arguments":"{}","call_id":"q1"}"#, at: 3)])
+        XCTAssertEqual(t?.asking, true)
+        XCTAssertEqual(CodexApproval.alive(t, thinking: true), t)
+        let cut = CodexApproval.alive(t, thinking: false)
+        XCTAssertEqual(cut?.asking, false)
+        XCTAssertEqual(judge(request(at: 2.5), cut, at: 4000), .over)
+    }
+
     func testAStaleReadingWaitsForTheFileInsteadOfDroppingTheRequest() throws {
         // The last thing read is an earlier turn's end: the file was read before this turn began.
         let earlier = try turn([event("task_started", at: 1), event("task_complete", at: 2)])

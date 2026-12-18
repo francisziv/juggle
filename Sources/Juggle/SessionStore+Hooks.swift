@@ -172,7 +172,8 @@ extension SessionStore {
             }
             return
         }
-        let endsAsk = event == "PreToolUse" || (liveBook.tools[id] ?? ToolTracker()).endsAsk(p.toolUseId)
+        // The main agent moving on means it was answered; a subagent working in the background does not.
+        let endsAsk = (event == "PreToolUse" && p.agentId == nil) || (liveBook.tools[id] ?? ToolTracker()).endsAsk(p.toolUseId)
         let current = sessions.first { $0.id == id }
         // A working session reports every tool it uses. A report that changes nothing that shows is let
         // pass, so the list is not sorted, drawn and saved again many times a second. (A session counts as

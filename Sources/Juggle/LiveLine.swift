@@ -73,6 +73,16 @@ enum LiveFit {
         }
         return nil
     }
+
+    /// The least of a title the "needs you" card keeps beside an ask before it shows only the ask's gist.
+    static let titleFloor: CGFloat = 72
+
+    /// Whether the card's line (title · ask, `width` wide) shows the whole ask: the title keeps at least
+    /// `titleFloor`, or all it needs when it is shorter.
+    static func keepsWholeAsk(title: String, live: LiveText, width: CGFloat = Metrics.cardText) -> Bool {
+        let dot = self.width(" · ", weight: .regular)
+        return width - dot - self.width(live) >= min(self.width(title, weight: .regular), titleFloor)
+    }
 }
 
 /// A live text drawn: the lead in its state's colour, then the object (grey for an activity; for an ask the

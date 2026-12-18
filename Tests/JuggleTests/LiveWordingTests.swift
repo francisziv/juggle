@@ -71,6 +71,19 @@ final class LiveWordingTests: XCTestCase {
         XCTAssertEqual(CommandPhrase.forAsk("mkdir -p build"), "mkdir -p build") // -p is a password only for logins
         XCTAssertEqual(CommandPhrase.forAsk("cat /Users/you/code/x.txt"), "cat ~/code/x.txt")
         XCTAssertEqual(CommandPhrase.forAsk("echo \u{1B}[31mred\u{1B}[0m\nsecond line"), "echo red")
+        // NAME=value anywhere, a URL after "=", what runs inside, and secrets stuck to their flags.
+        XCTAssertEqual(CommandPhrase.forAsk("docker run -e DB_URL=postgres://u:pw@host/db img"), "docker run -e img")
+        XCTAssertEqual(CommandPhrase.forAsk("tool --url=https://u:tok@example.com/x"), "tool --url=example.com")
+        XCTAssertEqual(CommandPhrase.forAsk("echo $(curl -u me:pw https://x.io)"), "echo $(…)")
+        XCTAssertEqual(CommandPhrase.forAsk("echo `curl -u me:pw https://x.io` done"), "echo `…` done")
+        XCTAssertEqual(CommandPhrase.forAsk("diff <(cat a) b"), "diff … b")
+        XCTAssertEqual(CommandPhrase.forAsk("mysql -psecret -uroot db"), "mysql -p -u db")
+        XCTAssertEqual(CommandPhrase.forAsk("curl -ume:pw https://example.com"), "curl -u example.com")
+        XCTAssertEqual(CommandPhrase.forAsk("deploy --env=prod"), "deploy --env=prod")
+        // And the activity line, which names a command in three words at most.
+        XCTAssertEqual(CommandPhrase.activity("curl -u me:pw https://example.com").text, "Fetching example.com")
+        XCTAssertEqual(CommandPhrase.activity("echo $(curl -u me:pw https://x.io)").text, "Running echo")
+        XCTAssertEqual(CommandPhrase.activity("psql -U you -p 5432 mydb").text, "Running psql you mydb")
     }
 
     func testMessagesAndNothingUsable() {

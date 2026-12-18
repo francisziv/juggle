@@ -51,11 +51,12 @@ extension SessionStore {
     /// What a Codex session waits for you to answer, if anything: a question it asked, or an approval its
     /// hook announced that has gone unanswered (see `CodexApproval`).
     func codexAsk(_ item: ChatGPTWatcher.Item, now: Date) -> LiveText? {
-        if item.turn?.asking == true {
+        let turn = CodexApproval.alive(item.turn, thinking: item.thinking)
+        if turn?.running == true, turn?.asking == true {
             return LiveText(kind: .question, lead: "Codex has a question", gist: "Has a question")
         }
         guard var request = liveBook.codexRequests[item.id] else { return nil }
-        switch CodexApproval.judge(&request, turn: item.turn, now: now) {
+        switch CodexApproval.judge(&request, turn: turn, now: now) {
         case .waiting:
             liveBook.codexRequests[item.id] = request
             return request.ask

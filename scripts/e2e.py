@@ -225,8 +225,10 @@ def test_a_parallel_call_that_ends_does_not_end_the_wait(j):
     j.post(hook("Notification", sid, transcript, notification_type="permission_prompt"))
     j.wait_for("waiting on the Bash call", lambda r: r.get(sid, {}).get("status") == "waiting")
     j.post(hook("PostToolUse", sid, transcript, tool_name="Read", tool_use_id="toolu_r"))
+    j.post(hook("PreToolUse", sid, transcript, tool_name="Grep", tool_use_id="toolu_s", agent_id="agent-1",
+                tool_input={"pattern": "x"}))
     time.sleep(1.5)
-    assert j.rows().get(sid, {}).get("status") == "waiting", "another call's end ended the wait"
+    assert j.rows().get(sid, {}).get("status") == "waiting", "another call's end, or a subagent's call, ended the wait"
     j.post(hook("PostToolUse", sid, transcript, tool_name="Bash", tool_use_id="toolu_b"))
     j.wait_for("the asked call's end does", lambda r: r.get(sid, {}).get("status") == "thinking")
 

@@ -12,6 +12,8 @@ struct CodexTurn: Equatable {
     struct Call: Equatable {
         let id: String
         let at: Date
+        /// When its output was written; nil while it has none.
+        var ended: Date?
     }
 
     /// A turn started and has not completed or been aborted.
@@ -21,7 +23,9 @@ struct CodexTurn: Equatable {
     /// The latest turn context's `approvals_reviewer` ("user", or an automatic reviewer); nil in older files.
     var reviewer: String?
     /// Calls of the running turn with no output yet, oldest first.
-    var openCalls: [Call] = []
+    var openCalls: [Call] { calls.filter { $0.ended == nil } }
+    /// Every call of the running turn (as far as the lines read go back), oldest first.
+    var calls: [Call] = []
     /// What the newest open call is doing ("Running cargo test"), if it says.
     var activity: LiveText?
     /// The newest open call is bookkeeping (a plan update, typing into a command): keep the phrase shown.
@@ -39,8 +43,8 @@ enum CodexRollout {
     static func turn<Lines: BidirectionalCollection>(lines: Lines) -> CodexTurn? where Lines.Element == Data {
         var turn = CodexTurn()
         var found = false
-        var outputs = Set<String>()
-        var open: [CodexTurn.Call] = [] // newest first
+        var outputs: [String: Date] = [:] // call id: when its output was written
+        var calls: [CodexTurn.Call] = [] // newest first
         var newest: (LiveText?, Bool)? // the newest open call's phrase (and whether it keeps the last one)
         var lastItem = true
         for line in lines.reversed() {
@@ -62,13 +66,20 @@ enum CodexRollout {
                 continue
             }
             guard line.range(of: Data(#""response_item""#.utf8)) != nil else { continue }
-            if let id = outputCallId(line) {
-                outputs.insert(id)
+            if let (id, at) = outputCallId(line) {
+                outputs[id] = at
                 lastItem = false
                 continue
             }
             guard let json = object(line), json["type"] as? String == "response_item",
                   let payload = json["payload"] as? [String: Any], let type = payload["type"] as? String else { continue }
+            if type.hasSuffix("_output") { // (its call id was not near its start)
+                if let id = payload["call_id"] as? String {
+                    outputs[id] = (json["timestamp"] as? String).flatMap(ChatGPTWatcher.iso.date(from:)) ?? .distantPast
+                }
+                lastItem = false
+                continue
+            }
             let at = (json["timestamp"] as? String).flatMap(ChatGPTWatcher.iso.date(from:)) ?? .distantPast
             if type == "web_search_call" {
                 // (It has no output line: it counts only while nothing came after it.)
@@ -77,9 +88,10 @@ enum CodexRollout {
                 continue
             }
             lastItem = false
-            guard let id = payload["call_id"] as? String, !outputs.contains(id),
+            guard let id = payload["call_id"] as? String,
                   ["function_call", "custom_tool_call", "local_shell_call"].contains(type) else { continue }
-            open.append(CodexTurn.Call(id: id, at: at))
+            calls.append(CodexTurn.Call(id: id, at: at, ended: outputs[id]))
+            if outputs[id] != nil { continue }
             if payload["name"] as? String == "request_user_input" { turn.asking = true }
             if newest == nil || newest?.1 == true {
                 let keep = CodexWording.keepsPhrase(payload)
@@ -88,7 +100,7 @@ enum CodexRollout {
         }
         guard found else { return nil }
         if turn.running {
-            turn.openCalls = open.reversed()
+            turn.calls = calls.reversed()
             turn.activity = newest?.0
             turn.keepsPhrase = newest?.1 ?? false
         } else {
@@ -118,15 +130,22 @@ enum CodexRollout {
     }
 
     /// The call id of an output line, read from its start (an output can be megabytes of text).
-    private static func outputCallId(_ line: Data) -> String? {
+    /// An output line's call id and time, read from the line's start without parsing it (outputs are long).
+    private static func outputCallId(_ line: Data) -> (String, Date)? {
         let head = String(decoding: line.prefix(600), as: UTF8.self)
         guard head.contains(#"_output""#) || head.contains(#"_output" "#),
-              head.range(of: #""type"\s*:\s*"(function_call_output|custom_tool_call_output|local_shell_call_output)""#,
+              head.range(of: #""type"\s*:\s*"(function_call_output|custom_tool_call_output|mcp_tool_call_output|local_shell_call_output)""#,
                          options: .regularExpression) != nil,
               let r = head.range(of: #""call_id"\s*:\s*"[^"]+""#, options: .regularExpression) else { return nil }
         let field = head[r]
         guard let open = field.dropLast().lastIndex(of: "\"") else { return nil }
-        return String(field[field.index(after: open)..<field.index(before: field.endIndex)])
+        let id = String(field[field.index(after: open)..<field.index(before: field.endIndex)])
+        var at = Date.distantPast
+        if let t = head.range(of: #""timestamp"\s*:\s*"[^"]+""#, options: .regularExpression),
+           let q = head[t].dropLast().lastIndex(of: "\"") {
+            at = ChatGPTWatcher.iso.date(from: String(head[head.index(after: q)..<head.index(before: t.upperBound)])) ?? at
+        }
+        return (id, at)
     }
 }
 
@@ -242,8 +261,14 @@ enum CodexWording {
 struct CodexRequest: Equatable {
     var at: Date
     var ask: LiveText
-    /// The call it asks about, once known (by the hook's tool_use_id, or the open call it came with).
+    /// The call it asks about, when the hook says (its tool_use_id; Codex's hook doesn't today).
     var callId: String?
+
+    init(at: Date, ask: LiveText, callId: String? = nil) {
+        self.at = at
+        self.ask = ask
+        self.callId = callId
+    }
 }
 
 enum CodexApproval {
@@ -268,12 +293,29 @@ enum CodexApproval {
             return turn.date >= request.at.addingTimeInterval(-1) || now.timeIntervalSince(request.at) > 60 ? .over : .notYet
         }
         if !turn.reviewedByUser { return .over }
-        if now.timeIntervalSince(request.at) < delay { return .notYet }
-        if request.callId == nil {
-            // The call is written before Codex asks: the newest call open when the request came.
-            request.callId = turn.openCalls.last { $0.at <= request.at.addingTimeInterval(2) }?.id
+        if let id = request.callId {
+            if now.timeIntervalSince(request.at) < delay { return .notYet }
+            return turn.openCalls.contains { $0.id == id } ? .waiting : .over
         }
-        guard let id = request.callId else { return .over }
-        return turn.openCalls.contains { $0.id == id } ? .waiting : .over
+        // The request is about one of the calls open when it came: written by then (a call is written before
+        // Codex asks about it; one made after, however long it runs, never is) and not yet ended. Which one
+        // isn't said, so it waits only while all of them do: once any of them ends, that may have been it.
+        let candidates = turn.calls.filter {
+            $0.at <= request.at.addingTimeInterval(0.5) && ($0.ended.map { $0 >= request.at.addingTimeInterval(-1) } ?? true)
+        }
+        // None: the file has not been read since the call was written.
+        if candidates.isEmpty { return now.timeIntervalSince(request.at) > delay + 2 ? .over : .notYet }
+        guard candidates.allSatisfy({ $0.ended == nil }) else { return .over }
+        return now.timeIntervalSince(request.at) < delay ? .notYet : .waiting
+    }
+
+    /// The turn as far as asking goes: one the watcher no longer counts as working (quiet for its hour) was
+    /// cut off, as a Codex that is quit or killed writes no end; what it asked is over too. (So an approval
+    /// left unanswered for that long stops showing as well.)
+    static func alive(_ turn: CodexTurn?, thinking: Bool) -> CodexTurn? {
+        guard var turn, !thinking else { return turn }
+        turn.running = false
+        turn.asking = false
+        return turn
     }
 }

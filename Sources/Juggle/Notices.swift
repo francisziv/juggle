@@ -301,14 +301,10 @@ struct WaitingCard: View {
     }
 
     /// The least of the title that stays beside a whole ask.
-    static let titleFloor: CGFloat = 72
-
-    /// The session's title first, then what it asks: whole when the title keeps at least `titleFloor` (or
-    /// all it needs), else only its gist ("Allow Bash?").
+    /// The session's title first, then what it asks: whole when the title keeps room enough
+    /// (`LiveFit.keepsWholeAsk`), else only its gist ("Allow Bash?").
     private func askLine(_ live: LiveText) -> some View {
-        let title = LiveFit.width(session.shownTitle, weight: .regular)
-        let dot = LiveFit.width(" · ", weight: .regular)
-        let whole = Metrics.cardText - dot - LiveFit.width(live) >= min(title, Self.titleFloor)
+        let whole = LiveFit.keepsWholeAsk(title: session.shownTitle, live: live)
         return HStack(spacing: 0) {
             Text(session.shownTitle).foregroundColor(Ink.quiet.colour).lineLimit(1).truncationMode(.tail)
             Text(" · ").foregroundColor(Ink.quiet.colour).fixedSize()
