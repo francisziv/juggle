@@ -1,3 +1,5 @@
+import Metal
+import SwiftUI
 import XCTest
 @testable import Juggle
 
@@ -167,6 +169,21 @@ final class SetupChecklistTests: XCTestCase {
         XCTAssertFalse(SetupWording.opensAtLaunch(seen: false, isolated: false, facts: ready))
         ready.chrome.lastHeard = nil
         XCTAssertTrue(SetupWording.opensAtLaunch(seen: false, isolated: false, facts: ready))
+    }
+
+    /// The window takes its content's size: 480 wide, as tall as the rows need (a row with a second line is
+    /// 16 taller).
+    func testWindowFitsItsContent() throws {
+        // (CI's Intel Macs have no graphics device, and SwiftUI may need one to lay out.)
+        try XCTSkipUnless(MTLCreateSystemDefaultDevice() != nil, "no graphics device here")
+        let plain = SetupWording.rows(facts([(".claude", .missing)]))
+        var codex = facts([(".claude", .added)])
+        codex.hooks.codexAwaitingApproval = true
+        let size = NSHostingController(rootView: SetupView(rows: plain).ignoresSafeArea()).view.fittingSize
+        let taller = NSHostingController(rootView: SetupView(rows: SetupWording.rows(codex)).ignoresSafeArea()).view.fittingSize
+        XCTAssertEqual(size.width, 480)
+        XCTAssertGreaterThan(size.height, 380)
+        XCTAssertEqual(taller.height - size.height, 16, accuracy: 0.5)
     }
 
     // MARK: - Updates

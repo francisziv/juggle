@@ -277,7 +277,7 @@ struct HookInstaller {
     /// Where Claude Code's `claude` command usually is. An app started from the Finder gets a short PATH that
     /// has none of these, so they are looked in by name.
     func claudeCandidates(path: String?) -> [String] {
-        let fromPath = (path ?? "").split(separator: ":").map { join(String($0), "claude") }
+        let fromPath = (path ?? "").split(separator: ":").filter { $0.hasPrefix("/") }.map { join(String($0), "claude") }
         return fromPath + [
             join(home, ".local/bin/claude"), join(home, ".claude/local/claude"), "/opt/homebrew/bin/claude",
             "/usr/local/bin/claude", join(home, ".npm-global/bin/claude"), join(home, ".bun/bin/claude"),
