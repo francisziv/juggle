@@ -152,7 +152,7 @@ final class ChatGPTWatcher {
             guard thinking || activity > cutoff else { continue }
             items.append(Item(id: Self.idPrefix + id, title: known[id]?.title ?? "Codex session", thinking: thinking,
                               lastActivity: activity, url: "codex://threads/\(id)", source: "Codex",
-                              turn: thinking ? last : nil))
+                              turn: last))
         }
         return items
     }
