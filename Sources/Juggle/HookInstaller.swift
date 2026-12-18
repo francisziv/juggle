@@ -202,25 +202,34 @@ struct HookInstaller {
 
     /// How one config folder stands.
     enum FolderState: Equatable {
-        case added, missing, unreadable
+        /// `outdated`: it runs the hook for every base event, but not for a newer one the Claude Code here knows
+        /// (an Update adds it).
+        case added, missing, outdated, unreadable
     }
 
-    /// Each config folder and whether its settings run the hook for every event. The hook script itself must be
-    /// in place too, or no folder counts as added.
-    func status() -> [(folder: String, state: FolderState)] {
+    /// Each config folder and whether its settings run the hook for every event, and for each newer event that
+    /// Claude Code `version` knows (when it is known: ask `claudeVersion()` off the main thread, once). The hook
+    /// script itself must be in place too, or no folder counts as added.
+    func status(version: [Int]? = nil) -> [(folder: String, state: FolderState)] {
         let script = FileManager.default.isExecutableFile(atPath: hookCommand)
+        let newer = version.map { v in Self.newerEvents.filter { !v.lexicographicallyPrecedes($0.since) }.map(\.event) } ?? []
         return configFolders().map { folder in
             guard let settings = Self.read(join(folder, "settings.json")), case .object = settings else {
                 return (folder, .unreadable)
             }
             let hooks = settings["hooks"] ?? .object([])
-            var all = true
-            for event in Self.events {
-                guard case let .array(groups) = hooks[event] ?? .array([]),
-                      let runs = Self.runs(hookCommand, in: groups) else { return (folder, .unreadable) }
-                all = all && runs
+            func runs(_ events: [String]) -> Bool? {
+                var all = true
+                for event in events {
+                    guard case let .array(groups) = hooks[event] ?? .array([]),
+                          let runs = Self.runs(hookCommand, in: groups) else { return nil }
+                    all = all && runs
+                }
+                return all
             }
-            return (folder, all && script ? .added : .missing)
+            guard let base = runs(Self.events), let recent = runs(newer) else { return (folder, .unreadable) }
+            guard base && script else { return (folder, .missing) }
+            return (folder, recent ? .added : .outdated)
         }
     }
 

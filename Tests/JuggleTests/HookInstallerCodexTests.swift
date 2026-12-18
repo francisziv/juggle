@@ -210,6 +210,17 @@ final class HookInstallerCodexTests: XCTestCase {
         XCTAssertTrue(installer.codexHasOtherPermissionHooks())
     }
 
+    /// Codex installed after the hooks were added: its entry is missing until an Update adds it.
+    func testSaysWhenCodexsEntryIsMissing() throws {
+        XCTAssertFalse(installer.codexHookMissing()) // no Codex
+        try FileManager.default.createDirectory(atPath: installer.codexHome, withIntermediateDirectories: true)
+        XCTAssertTrue(installer.codexHookMissing())
+        installer.installCodexHook()
+        XCTAssertFalse(installer.codexHookMissing())
+        try write("{not json", installer.codexHooksFile)
+        XCTAssertFalse(installer.codexHookMissing(), "a file it can't read is left alone, and not offered again and again")
+    }
+
     func testNamesEventsAsCodexDoes() {
         XCTAssertEqual(HookInstaller.codexEventLabel("PermissionRequest"), "permission_request")
         XCTAssertEqual(HookInstaller.codexEventLabel("PreToolUse"), "pre_tool_use")

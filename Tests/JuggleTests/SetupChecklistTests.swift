@@ -16,6 +16,29 @@ final class SetupChecklistTests: XCTestCase {
 
     // MARK: - Claude Code hooks
 
+    /// Hooks added before Codex came, or before Claude Code knew newer events: the row offers an Update.
+    func testHooksRowOffersAnUpdateForCodexAndNewerEvents() {
+        var f = facts([(".claude", .added)])
+        f.hooks.codexMissing = true
+        var row = SetupWording.hooksRow(f)
+        XCTAssertEqual(row.state, .todo)
+        XCTAssertEqual(row.detail, "In ~/.claude")
+        XCTAssertEqual(row.ask, "Codex's hook isn't added yet")
+        XCTAssertEqual(row.button, "Update")
+
+        f = facts([(".claude", .added), (".claude-work", .outdated)])
+        row = SetupWording.hooksRow(f)
+        XCTAssertEqual(row.state, .todo)
+        XCTAssertEqual(row.detail, "Not up to date in ~/.claude-work")
+        XCTAssertEqual(row.button, "Update")
+
+        // Missing somewhere too: Install, naming where it is missing.
+        f = facts([(".claude", .outdated), (".claude-work", .missing)])
+        row = SetupWording.hooksRow(f)
+        XCTAssertEqual(row.detail, "Not added in ~/.claude-work")
+        XCTAssertEqual(row.button, "Install")
+    }
+
     func testHooksRowWordsEachState() {
         var f = facts([(".claude", .missing), (".claude-work", .missing)])
         var row = SetupWording.hooksRow(f)

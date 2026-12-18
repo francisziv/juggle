@@ -40,6 +40,8 @@ struct SetupFacts {
         var installing = false
         /// The Codex hook is written but Codex has not been told to trust it yet.
         var codexAwaitingApproval = false
+        /// Codex is installed and Juggle's hook isn't in its hooks file.
+        var codexMissing = false
     }
 
     struct Desktop {
@@ -74,6 +76,7 @@ enum SetupWording {
     static let reopenNote = "Open this again from the menu bar: Set Up Juggle…"
     static let installedNote = "Sessions already open pick them up from their next prompt."
     static let codexAsk = "Codex: type `/hooks` once to approve it"
+    static let codexMissingAsk = "Codex's hook isn't added yet"
 
     /// The extension says something at least every 30 seconds while Chrome runs: heard within this long, it is
     /// connected.
@@ -101,11 +104,19 @@ enum SetupWording {
         let added = hooks.folders.filter { $0.state == .added }.map { display($0.folder, home: facts.home) }
         let unreadable = hooks.folders.filter { $0.state == .unreadable }.map { display($0.folder, home: facts.home) }
         let missing = hooks.folders.filter { $0.state == .missing }.map { display($0.folder, home: facts.home) }
+        let outdated = hooks.folders.filter { $0.state == .outdated }.map { display($0.folder, home: facts.home) }
 
         if hooks.installing {
             row.state = .working
             row.busy = true
             row.detail = "Adding to \(list(all.isEmpty ? ["~/.claude"] : all))…"
+            return row
+        }
+        if !all.isEmpty && added.count == all.count && hooks.codexMissing {
+            // (Codex came after the hooks were added, or an older Juggle added them.)
+            row.detail = "In \(list(added))"
+            row.ask = codexMissingAsk
+            row.button = "Update"
             return row
         }
         if !all.isEmpty && added.count == all.count {
@@ -125,7 +136,13 @@ enum SetupWording {
             row.button = "Try Again"
             return row
         }
-        if !added.isEmpty {
+        if missing.isEmpty && !outdated.isEmpty {
+            // Claude Code knows events the hook isn't added for yet (it was updated since).
+            row.detail = "Not up to date in \(list(outdated))"
+            row.button = "Update"
+            return row
+        }
+        if !added.isEmpty || !outdated.isEmpty {
             row.detail = "Not added in \(list(missing))"
         }
         return row

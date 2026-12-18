@@ -57,6 +57,13 @@ extension HookInstaller {
     @discardableResult
     func removeCodexHook() -> Bool { removeHooks(running: codexCommand, from: codexHooksFile) }
 
+    /// Codex is installed and its hooks file can be read, but Juggle's entry isn't in it (Codex came after the hooks
+    /// were added, or they were added by an older Juggle): the checklist offers to add it.
+    func codexHookMissing() -> Bool {
+        guard isDirectory(codexHome), let settings = Self.read(codexHooksFile), case .object = settings else { return false }
+        return codexHookPlace() == nil
+    }
+
     // MARK: - Other hooks
 
     /// Whether ~/.codex/hooks.json has a `PermissionRequest` hook besides Juggle's. Codex runs every one, and one of

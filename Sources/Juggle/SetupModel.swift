@@ -13,6 +13,9 @@ final class SetupModel: ObservableObject {
     private var installing = false
     private var waitingForSwitch = false
     private var chromeWaitSince: Date?
+    /// The Claude Code here's version, asked once (it takes up to 10 s): which newer events the hooks should have.
+    private var claudeVersion: [Int]?
+    private var askedVersion = false
 
     static let chromeBundleID = "com.google.Chrome"
 
@@ -25,6 +28,17 @@ final class SetupModel: ObservableObject {
 
     /// While the window is open: look again every second.
     func startWatching() {
+        if !askedVersion {
+            askedVersion = true
+            let installer = installer
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let version = installer.claudeVersion()
+                DispatchQueue.main.async {
+                    self?.claudeVersion = version
+                    self?.refresh()
+                }
+            }
+        }
         refresh()
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
@@ -49,11 +63,12 @@ final class SetupModel: ObservableObject {
     /// How things stand on this Mac now.
     func facts() -> SetupFacts {
         var f = SetupFacts(home: Config.home)
-        let folders = installer.status()
+        let folders = installer.status(version: claudeVersion)
         f.hooks.folders = folders
         f.hooks.claudeCodeFound = !folders.isEmpty || installer.claudeCommand() != nil
         f.hooks.installing = installing
         f.hooks.codexAwaitingApproval = installer.codexHookAwaitingApproval()
+        f.hooks.codexMissing = installer.codexHookMissing()
 
         let workspace = NSWorkspace.shared
         f.desktop.appInstalled = workspace.urlForApplication(withBundleIdentifier: DesktopWatcher.bundleID) != nil
@@ -86,12 +101,14 @@ final class SetupModel: ObservableObject {
         let installer = installer
         let script = Bundle.main.url(forResource: "sessions-hook", withExtension: "sh")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let report = installer.installClaudeCode(script: script, version: installer.claudeVersion())
+            let version = installer.claudeVersion()
+            let report = installer.installClaudeCode(script: script, version: version)
             _ = installer.installCodexHook()
             DispatchQueue.main.async {
                 guard let self else { return }
                 if report.scriptMissing { NSLog("Juggle: the hook script is not in this copy of Juggle") }
                 self.installing = false
+                if version != nil { self.claudeVersion = version }
                 if report.outcomes.values.contains(where: { if case .added = $0 { return true } else { return false } }) {
                     self.installedHooks = true
                 }

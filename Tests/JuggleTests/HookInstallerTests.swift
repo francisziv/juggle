@@ -238,6 +238,19 @@ final class HookInstallerTests: XCTestCase {
         XCTAssertEqual(installer.status().map(\.state), [.missing, .missing, .unreadable])
     }
 
+    /// Added by an older install, then Claude Code was updated: the folder is out of date until the newer events
+    /// it knows are added (Update), and up to date with a Claude Code too old to know them.
+    func testStatusSaysWhenNewerEventsAreMissing() throws {
+        _ = try folder(".claude")
+        _ = installer.installClaudeCode(script: Self.repo.appendingPathComponent("scripts/sessions-hook.sh"), version: nil)
+        XCTAssertEqual(installer.status().map(\.state), [.added])
+        XCTAssertEqual(installer.status(version: [2, 0, 10]).map(\.state), [.added])
+        XCTAssertEqual(installer.status(version: [2, 1, 200]).map(\.state), [.outdated])
+        _ = installer.installClaudeCode(script: nil, version: [2, 1, 200])
+        XCTAssertEqual(installer.status(version: [2, 1, 200]).map(\.state), [.added])
+        XCTAssertEqual(installer.status(version: [2, 2, 0]).map(\.state), [.outdated])
+    }
+
     func testInstallsWhenThereIsNoClaudeFolderYet() {
         let report = installer.installClaudeCode(script: Self.repo.appendingPathComponent("scripts/sessions-hook.sh"), version: nil)
         XCTAssertEqual(report.folders, [home + "/.claude"])
