@@ -14,9 +14,14 @@ final class SessionStore: ObservableObject {
     @Published var sessions: [Session] = [] {
         didSet {
             onChange?()
-            scheduleSave()
+            // (A live line alone is never saved: see `setLive`.)
+            if !liveOnly { scheduleSave() }
         }
     }
+    /// The change under way touches only live lines (see `SessionStore+Live.swift`).
+    var liveOnly = false
+    /// What sessions ask and do right now, as their hooks and Codex's say (see `LiveBook`).
+    let liveBook = LiveBook()
     /// What's typed in the search box.
     @Published var query = "" {
         didSet { onChange?() }

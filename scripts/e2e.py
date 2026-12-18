@@ -77,8 +77,8 @@ class Juggle:
                 self.app.kill()
         shutil.rmtree(self.home, ignore_errors=True)
 
-    def post(self, payload, ours=True):
-        headers = {"Content-Type": "application/json"}
+    def post(self, payload, ours=True, extra_headers=None):
+        headers = {"Content-Type": "application/json", **(extra_headers or {})}
         if ours:
             headers["X-Juggle"] = "1"
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/event", json.dumps(payload).encode(), headers)
@@ -87,6 +87,13 @@ class Juggle:
                 return r.status
         except urllib.error.HTTPError as e:
             return e.code
+
+    def saved_text(self):
+        try:
+            with open(self.state) as f:
+                return f.read()
+        except OSError:
+            return ""
 
     def rows(self):
         try:
@@ -192,6 +199,57 @@ def test_two_chrome_profiles_keep_their_own_tabs(j):
     j.post(tabs("profile-a", 2000))
     j.wait_for("profile A's tab closed: only its chat leaves",
                lambda r: "web-e2e-chat-a" not in r and "web-e2e-chat-b" in r)
+
+
+def test_what_a_session_asks_is_never_saved(j):
+    sid = "e2e00000-0000-4000-8000-000000000005"
+    _, transcript = j.running_claude(sid)
+    j.post(hook("UserPromptSubmit", sid, transcript, prompt="Run the tests"))
+    j.wait_for("working", lambda r: r.get(sid, {}).get("status") == "thinking")
+    j.post(hook("PreToolUse", sid, transcript, tool_name="Bash", tool_use_id="toolu_1",
+                tool_input={"command": "npm test --e2e-private-marker"}))
+    j.post(hook("Notification", sid, transcript, notification_type="permission_prompt",
+                message="Claude needs your permission to use Bash"))
+    j.wait_for("the prompt makes it wait", lambda r: r.get(sid, {}).get("status") == "waiting")
+    time.sleep(1.5)  # (a save is gathered for a second)
+    saved = j.saved_text()
+    assert "e2e-private-marker" not in saved and "Allow Bash" not in saved, "the ask reached the saved list"
+
+
+def test_a_parallel_call_that_ends_does_not_end_the_wait(j):
+    sid = "e2e00000-0000-4000-8000-000000000006"
+    _, transcript = j.running_claude(sid)
+    j.post(hook("UserPromptSubmit", sid, transcript, prompt="Look around"))
+    j.post(hook("PreToolUse", sid, transcript, tool_name="Read", tool_use_id="toolu_r", tool_input={"file_path": "/tmp/a.txt"}))
+    j.post(hook("PreToolUse", sid, transcript, tool_name="Bash", tool_use_id="toolu_b", tool_input={"command": "make"}))
+    j.post(hook("Notification", sid, transcript, notification_type="permission_prompt"))
+    j.wait_for("waiting on the Bash call", lambda r: r.get(sid, {}).get("status") == "waiting")
+    j.post(hook("PostToolUse", sid, transcript, tool_name="Read", tool_use_id="toolu_r"))
+    j.post(hook("PreToolUse", sid, transcript, tool_name="Grep", tool_use_id="toolu_s", agent_id="agent-1",
+                tool_input={"pattern": "x"}))
+    time.sleep(1.5)
+    assert j.rows().get(sid, {}).get("status") == "waiting", "another call's end, or a subagent's call, ended the wait"
+    j.post(hook("PostToolUse", sid, transcript, tool_name="Bash", tool_use_id="toolu_b"))
+    j.wait_for("the asked call's end does", lambda r: r.get(sid, {}).get("status") == "thinking")
+
+
+def test_a_question_needs_you_at_once(j):
+    sid = "e2e00000-0000-4000-8000-000000000007"
+    _, transcript = j.running_claude(sid)
+    j.post(hook("UserPromptSubmit", sid, transcript, prompt="Pick one"))
+    j.post(hook("PreToolUse", sid, transcript, tool_name="AskUserQuestion", tool_use_id="toolu_q",
+                tool_input={"questions": [{"question": "Which one?"}]}))
+    j.wait_for("a question waits for you", lambda r: r.get(sid, {}).get("status") == "waiting")
+
+
+def test_codex_hook_events_list_no_claude_session(j):
+    thread = "e2e00000-0000-4000-8000-0000000000c0"
+    payload = {"hook_event_name": "PermissionRequest", "session_id": thread, "turn_id": "t1", "cwd": "/tmp/juggle-e2e",
+               "tool_name": "Bash", "tool_input": {"command": "cargo test"}, "transcript_path": None,
+               "model": "m", "permission_mode": "default"}
+    assert j.post(payload, extra_headers={"X-Juggle-Source": "codex"}) == 200
+    time.sleep(1.5)
+    assert not any(thread in k for k in j.rows()), "a Codex hook event made a row of its own"
 
 
 def test_requests_from_elsewhere_are_refused(j):

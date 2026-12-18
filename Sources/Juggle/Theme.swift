@@ -137,8 +137,12 @@ enum Ink {
     case quiet
     /// "Working", and what else is said in Claude's orange.
     case working
-    /// "Needs you".
+    /// "Needs you": symbols (the "?" bead, the checklist's symbols).
     case needsYou
+    /// The text of an ask, and the word "Needs you" on a session's own line (its row, a notice, the
+    /// "needs you" card). More saturated than `needsYou`, which on glass is nearly the grey of `quiet`, so
+    /// the whole ask reads apart from the grey context; still 5.4:1 on the lit violet plate over a white page.
+    case ask
 
     var colour: Color {
         let onGlass = Theme.glassAvailable
@@ -146,6 +150,7 @@ enum Ink {
         case .quiet: return onGlass ? Color(hex: 0xDCD7EE) : Theme.secondary
         case .working: return onGlass ? Color(hex: 0xFBCDBB) : Theme.claudeText
         case .needsYou: return onGlass ? Color(hex: 0xDCD3FF) : Theme.violetText
+        case .ask: return onGlass ? Color(hex: 0xCDBFFF) : Theme.violetText
         }
     }
 }

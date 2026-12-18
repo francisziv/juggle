@@ -74,6 +74,20 @@ struct Session: Identifiable, Equatable, Codable {
 
     /// Set when its last turn ended on an error. (Optional, for lists saved before this existed.)
     var failedFlag: Bool?
+    /// What it asks you or is doing right now ("Allow Bash: npm test?", "Editing RateLimiter.swift"), when
+    /// its hooks said so. In memory only: never saved, searched or logged (see `LiveText`).
+    @MemoryOnly var live: LiveText?
+
+    /// The live text that fits the state it is in: an ask only while it needs you, an activity only while it
+    /// works. Anything else shows the plain status word.
+    var liveLine: LiveText? {
+        guard let live else { return nil }
+        switch status {
+        case .waiting: return live.isAsk ? live : nil
+        case .thinking: return live.isAsk ? nil : live
+        case .done: return nil
+        }
+    }
 
     /// The session stopped on an error (and has not run since): finished, but not well.
     var failed: Bool {

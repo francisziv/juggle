@@ -11,6 +11,15 @@ struct HookPayload: Decodable {
     /// What kind of notification (hook event "Notification"): "permission_prompt", "idle_prompt", ...
     var notificationType: String?
     var transcriptPath: String?
+    /// Tool events (PreToolUse, PostToolUse, PermissionRequest): which tool, which call, and the few fields
+    /// of its input the live line names (see `ToolInput`).
+    var toolName: String?
+    var toolUseId: String?
+    var toolInput: ToolInput?
+    /// Set on the events of a subagent (they don't change what the main agent is said to be doing).
+    var agentId: String?
+    /// An MCP server asking something (Notification "elicitation_dialog"), when Claude Code names it.
+    var mcpServerName: String?
     // Sent by the Chrome extension (events "ExternalStatus" and "ExternalList").
     var status: String?
     var title: String?

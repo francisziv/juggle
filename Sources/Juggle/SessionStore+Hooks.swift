@@ -26,6 +26,11 @@ extension SessionStore {
             applyWebOpen(p)
             return
         }
+        // Codex's hook (sessions-hook.sh codex): its sessions are listed from its own files, not as Claude's.
+        if headers["x-juggle-source"] == "codex" {
+            handleCodex(p, event: event, now: now)
+            return
+        }
         guard let id = p.sessionId, !id.isEmpty else { return }
         // Version 0.2 of the browser extension named rows after the tab, not the chat, with the tab's
         // title. Until the extension is reloaded it keeps sending them: they are not listed.
@@ -52,21 +57,24 @@ extension SessionStore {
                 s.status = .thinking
                 s.failed = false
             }
+            clearLive(id) // (a new turn: what the last one did or asked is over)
             history.rescanSoon()
-        case "PreToolUse", "PostToolUse":
-            // A working session reports every tool it uses. A report that changes nothing that shows is
-            // let pass, so the list is not sorted, drawn and saved again many times a second. (A session
-            // counts as stalled after minutes of silence, so its clock need not be exact.)
-            if let s = sessions.first(where: { $0.id == id }), s.status == .thinking, !s.failed,
-               now.timeIntervalSince(s.lastUpdate) < 60 { return }
-            update(id, payload: p, headers: headers, now: now) { s in
-                s.status = .thinking
-                s.failed = false
-            }
+        case "PreToolUse", "PostToolUse", "PostToolUseFailure":
+            toolEvent(event, p, id: id, headers: headers, now: now)
+        case "PermissionRequest":
+            // Claude Code is about to ask: the exact call, for the ask's words. The status switches when the
+            // prompt's Notification comes (an approval given at once never shows).
+            var tracker = liveBook.tools[id] ?? ToolTracker()
+            tracker.permissionRequested(tool: p.toolName ?? "", input: p.toolInput, at: now)
+            liveBook.tools[id] = tracker
         case "Notification":
             switch p.notificationType {
             case "permission_prompt"?, "elicitation_dialog"?, "elicitation_url_dialog"?, "agent_needs_input"?:
-                upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
+                let ask = ask(for: p, id: id, now: now)
+                upsert(id, payload: p, headers: headers, now: now) { s in
+                    s.status = .waiting
+                    s.live = ask
+                }
             case "idle_prompt"?:
                 // "Finished about a minute ago and nothing typed since": no question. If the session
                 // still shows as working, its turn was interrupted (that sends no "Stop"): it is over,
@@ -82,15 +90,25 @@ extension SessionStore {
                     settle(id, payload: p, headers: headers, now: now)
                     return
                 }
-                upsert(id, payload: p, headers: headers, now: now) { s in s.status = .waiting }
+                let ask = ask(for: p, id: id, now: now)
+                upsert(id, payload: p, headers: headers, now: now) { s in
+                    s.status = .waiting
+                    s.live = ask
+                }
             }
         case "Interrupt":
             settle(id, payload: p, headers: headers, now: now)
+            // (A denied permission interrupts too: what was asked is over.)
+            if sessions.first(where: { $0.id == id })?.status == .waiting {
+                update(id, payload: p, headers: headers, now: now) { s in s.status = .done }
+            }
+            clearLive(id)
         case "Stop":
             update(id, payload: p, headers: headers, now: now) { s in
                 s.status = .done
                 s.failed = false
             }
+            clearLive(id)
             history.rescanSoon() // Claude may have just named or renamed the session
         case "StopFailure":
             // The turn ended on an error (for example the API refused the request).
@@ -98,9 +116,11 @@ extension SessionStore {
                 s.status = .done
                 s.failed = true
             }
+            clearLive(id)
         case "SessionEnd":
             // Closed (its tab or terminal was closed, or it exited): it leaves the list, pinned or not, and
             // comes back only if it is resumed.
+            liveBook.reset(id)
             ended(id, at: now)
         case "ExternalClosed":
             // The last Chrome tab showing a claude.ai chat was closed: the same as above, for a chat.
@@ -132,6 +152,40 @@ extension SessionStore {
         default:
             break
         }
+    }
+
+    /// A tool call started or ended. What the session is doing goes its own light way (see `noteTool`); the
+    /// status only when it changes. A call that ends while the session waits on another call's prompt
+    /// doesn't end that wait.
+    private func toolEvent(_ event: String, _ p: HookPayload, id: String, headers: [String: String], now: Date) {
+        // A question or a plan to approve waits for a person by its nature: it needs you now.
+        if event == "PreToolUse", ["AskUserQuestion", "ExitPlanMode"].contains(p.toolName ?? "") {
+            var tracker = liveBook.tools[id] ?? ToolTracker()
+            _ = tracker.started(id: p.toolUseId, tool: p.toolName ?? "", input: p.toolInput, subagent: false, at: now)
+            tracker.asking(p.toolUseId)
+            liveBook.tools[id] = tracker
+            let ask = LiveWording.ask(tool: p.toolName ?? "", input: p.toolInput)
+            upsert(id, payload: p, headers: headers, now: now) { s in
+                s.status = .waiting
+                s.failed = false
+                s.live = ask
+            }
+            return
+        }
+        // The main agent moving on means it was answered; a subagent working in the background does not.
+        let endsAsk = (event == "PreToolUse" && p.agentId == nil) || (liveBook.tools[id] ?? ToolTracker()).endsAsk(p.toolUseId)
+        let current = sessions.first { $0.id == id }
+        // A working session reports every tool it uses. A report that changes nothing that shows is let
+        // pass, so the list is not sorted, drawn and saved again many times a second. (A session counts as
+        // stalled after minutes of silence, so its clock need not be exact.)
+        let unchanged = current.map { $0.status == .thinking && !$0.failed && now.timeIntervalSince($0.lastUpdate) < 60 } ?? false
+        if !unchanged, current?.status != .waiting || endsAsk {
+            update(id, payload: p, headers: headers, now: now) { s in
+                s.status = .thinking
+                s.failed = false
+            }
+        }
+        noteTool(event, p, id: id, now: now)
     }
 
     /// The Chrome extension's list of the account's recent chats.
@@ -317,8 +371,11 @@ extension SessionStore {
         if hooked { fill(&s, from: p, headers: headers) }
 
         let before = s.status
+        let liveBefore = s.live
         change(&s)
         if s.status != before { s.since = now }
+        // A new state ends what the old one asked or did (unless this change says what the new one asks).
+        if s.status != before, s.live == liveBefore { s.live = nil }
         s.lastUpdate = now
         if s.title.isEmpty { s.title = s.project.isEmpty ? "Claude session" : s.project }
         let stopped = Self.markStopped(&s, before: index == nil ? nil : before)
@@ -355,6 +412,7 @@ extension SessionStore {
         list[i].failed = false
         list[i].since = now
         list[i].lastUpdate = now
+        list[i].live = nil
         sessions = sorted(list)
     }
 
@@ -365,8 +423,10 @@ extension SessionStore {
         var s = list[i]
         fill(&s, from: p, headers: headers)
         let before = s.status
+        let liveBefore = s.live
         change(&s)
         if s.status != before { s.since = now }
+        if s.status != before, s.live == liveBefore { s.live = nil }
         s.lastUpdate = now
         let stopped = Self.markStopped(&s, before: before)
         list[i] = s

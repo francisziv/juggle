@@ -1072,8 +1072,8 @@ enum Metrics {
     static let circle: CGFloat = 56
     /// The side strip: the list's left end, as far as its icons and their margin.
     static let strip: CGFloat = symbol + 2 * margin
-    /// A pop-up beside the strip, level with its session's icon.
-    static let callout: CGFloat = 36
+    /// A pop-up beside the strip, level with its session's icon: two lines (the title, then the ask).
+    static let callout: CGFloat = 44
     /// Room around the button, inside its window, for the count that sits on its rim.
     static let badgeRoom: CGFloat = 8
     /// Between the button and the list or pop-up.
