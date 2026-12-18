@@ -478,7 +478,8 @@ private struct DemoButton: View {
                               lineWidth: JuggleMark.lineWidth(for: mark))
                 .opacity(frame.gradientRing)
             Circle().strokeBorder(Theme.violet, lineWidth: JuggleMark.lineWidth(for: mark)).opacity(frame.violetRing)
-            Mark(working: sessions.filter { $0.status == .thinking }.count, time: time).frame(width: mark, height: mark)
+            // The juggling balls in the colours the widget gives them (violet last), as `WidgetFace` draws them.
+            Mark(working: frame.juggling.count, palette: frame.juggling, time: time).frame(width: mark, height: mark)
             Canvas { context, _ in
                 for ball in frame.balls { WidgetFace.draw(ball, in: &context) }
             }
@@ -521,6 +522,8 @@ private struct Contributor<Picture: View>: View {
 /// when the loop begins again), else as the app draws it.
 private struct Mark: View {
     let working: Int
+    /// The balls' palette colours, when not simply the first `working` ones.
+    var palette: [Int]?
     let time: Double?
     static let loop = 4.8
     static let laps = [1.0, 1.0, 2.0, 1.0, 2.0, 1.0, 1.0, 2.0]
@@ -528,7 +531,12 @@ private struct Mark: View {
     var body: some View {
         if let time {
             Canvas { context, size in
-                JuggleMark.draw(in: &context, size: size, working: working, time: time) { Self.laps[$0] * 2 * .pi / Self.loop }
+                let pace: (Int) -> Double = { Self.laps[$0] * 2 * .pi / Self.loop }
+                if let palette {
+                    JuggleMark.draw(in: &context, size: size, balls: palette, time: time, pace: pace)
+                } else {
+                    JuggleMark.draw(in: &context, size: size, working: working, time: time, pace: pace)
+                }
             }
         } else {
             JuggleMark(working: working)

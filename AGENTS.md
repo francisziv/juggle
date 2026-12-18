@@ -102,9 +102,10 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Troubleshooting
 
-- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that "Watch Claude desktop chats (beta)" is ticked in the widget's right-click menu.
+- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that **Watch Claude Desktop Chats (Beta)** is ticked in the widget's right-click menu.
 
 - A Claude Code session shows no live status: send a new prompt in it first. Then test the app with
   `echo '{"session_id":"t","hook_event_name":"UserPromptSubmit","cwd":"/tmp","prompt":"test"}' | ~/.claude/hooks/sessions-hook.sh` (a "test" row should appear; remove it with its ×).
 - claude.ai chats don't appear: the extension must be loaded in the Chrome profile that has claude.ai open, and at version 0.6 or later, which reloads itself after an update (an older one is reloaded once with the arrow on its card in `chrome://extensions`). Only chats open in a tab appear if claude.ai stopped answering the extension's request for the recent chats.
-- Desktop app session not detected: right-click the widget › **Save Claude app debug snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).
+- A Codex session never shows Needs you: Codex runs Juggle's hook only once the user has approved it inside Codex (type `/hooks` there). It also stays off while `~/.codex/hooks.json` has another `PermissionRequest` hook of the user's own (it may approve calls itself); leave that hook as it is and tell the user why.
+- Desktop app session not detected: right-click the widget › **Save Claude App Debug Snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).
