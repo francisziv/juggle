@@ -44,7 +44,8 @@ extension SessionStore {
         var tracker = liveBook.tools[id] ?? ToolTracker()
         let subagent = p.agentId?.isEmpty == false
         if event == "PreToolUse" {
-            let activity = tracker.started(id: p.toolUseId, tool: p.toolName ?? "", input: p.toolInput, subagent: subagent, at: now)
+            let activity = tracker.started(id: p.toolUseId, tool: p.toolName ?? "", input: p.toolInput, subagent: subagent,
+                                           agent: p.agentId, at: now)
             liveBook.tools[id] = tracker
             guard !subagent else { return } // (a sign of life, not what the session is said to do)
             liveBook.calmWork.removeValue(forKey: id)?.cancel()

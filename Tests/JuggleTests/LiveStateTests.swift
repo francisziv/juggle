@@ -24,6 +24,25 @@ final class LiveStateTests: XCTestCase {
         XCTAssertTrue(t.endsAsk("b"))
     }
 
+    /// A subagent's prompt, answered (or denied) with no end heard for its call: the same subagent moving on, or
+    /// the call that ran the subagent ending, means it was answered. Another subagent working does not.
+    func testASubagentsAskEndsWhenThatSubagentMovesOn() {
+        var t = ToolTracker()
+        _ = t.started(id: "task", tool: "Task", input: input(#"{"description": "Clean up"}"#), subagent: false, at: t0)
+        _ = t.started(id: "s1", tool: "Bash", input: input(#"{"command": "rm -rf build"}"#), subagent: true, agent: "agent-1", at: t0)
+        _ = t.started(id: "o1", tool: "Read", input: nil, subagent: true, agent: "agent-2", at: t0)
+        XCTAssertEqual(t.askForPrompt(message: "Claude needs your permission to use Bash", at: t0.addingTimeInterval(6)).text,
+                       "Allow Bash: rm -rf build?")
+        XCTAssertEqual(t.asked, "s1")
+        // Another subagent's calls say nothing about it.
+        XCTAssertFalse(t.endsAsk("o2", starting: true, agent: "agent-2"))
+        XCTAssertFalse(t.endsAsk("o1"))
+        // The subagent that asked starts its next call: it was answered.
+        XCTAssertTrue(t.endsAsk("s2", starting: true, agent: "agent-1"))
+        // The call that ran it ends: its subagents are done.
+        XCTAssertTrue(t.endsAsk("task"))
+    }
+
     func testTheMessageNamesTheTool() {
         var t = ToolTracker()
         _ = t.started(id: "a", tool: "Bash", input: input(#"{"command": "npm test"}"#), subagent: false, at: t0)

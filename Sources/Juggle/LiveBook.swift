@@ -13,6 +13,8 @@ struct ToolTracker {
         let at: Date
         /// A subagent's call: it may ask, but it doesn't change what the main agent is said to do.
         let subagent: Bool
+        /// Which subagent made it (its `agent_id`), when one did.
+        var agent: String?
         /// It waits for a person by its nature (a question, a plan to approve).
         var asksAlways: Bool { tool == "AskUserQuestion" || tool == "ExitPlanMode" }
     }
@@ -27,13 +29,14 @@ struct ToolTracker {
     private(set) var asked: String?
 
     /// A call started (PreToolUse). Returns what the main agent is now doing; nil: keep what shows.
-    mutating func started(id: String?, tool: String, input: ToolInput?, subagent: Bool, at now: Date) -> LiveText? {
+    mutating func started(id: String?, tool: String, input: ToolInput?, subagent: Bool, agent: String? = nil,
+                          at now: Date) -> LiveText? {
         let key = id ?? "\(tool)-\(now.timeIntervalSince1970)"
         let alike = pending.values.filter { $0.tool == tool && !$0.subagent }.count + 1
         let activity = subagent ? nil : LiveWording.activity(tool: tool, input: input, alike: alike)
         if pending[key] == nil { order.append(key) }
         pending[key] = Pending(tool: tool, fingerprint: input?.hashValue ?? 0, ask: LiveWording.ask(tool: tool, input: input),
-                               activity: activity, at: now, subagent: subagent)
+                               activity: activity, at: now, subagent: subagent, agent: subagent ? agent : nil)
         if order.count > 64 { forget(order[0]) } // (calls whose end was never heard)
         return activity
     }
@@ -50,11 +53,20 @@ struct ToolTracker {
         if asked == id { asked = nil }
     }
 
-    /// Whether a call that ends should leave the "needs you" state: not when the ask is about another call
-    /// that still waits (a parallel call finishing says nothing about it).
-    func endsAsk(_ id: String?) -> Bool {
-        guard let asked, pending[asked] != nil, let id else { return true }
-        return id == asked
+    /// The tools that run a subagent.
+    static let agentTools: Set<String> = ["Task", "Agent"]
+
+    /// Whether a call that starts or ends (`starting`; made by subagent `agent`, if one) should leave the "needs
+    /// you" state: not when the ask is about another call that still waits (a parallel call finishing says
+    /// nothing about it). When the call that waits is a subagent's, that same subagent starting another call
+    /// means it was answered, and so does a call that runs a subagent ending: its subagents are done.
+    func endsAsk(_ id: String?, starting: Bool = false, agent: String? = nil) -> Bool {
+        guard let asked, let waiting = pending[asked], let id else { return true }
+        if id == asked { return true }
+        guard let owner = waiting.agent else { return false }
+        if starting { return agent == owner }
+        guard let call = pending[id] else { return false }
+        return !call.subagent && Self.agentTools.contains(call.tool)
     }
 
     /// A call that asks the user by its nature: the ask is about it.
