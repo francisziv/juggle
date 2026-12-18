@@ -201,3 +201,40 @@ final class HookInstallerCodexTests: XCTestCase {
         XCTAssertEqual(HookInstaller.shellQuoted(""), "''")
     }
 }
+
+/// The checklist's hooks row worked out from what the installer really wrote in a made-up home: ticked once
+/// Claude Code's hooks are in, with Codex's `/hooks` line until Codex trusts its entry.
+final class SetupCodexLineTests: XCTestCase {
+    func testTheHooksRowAsksForHooksUntilCodexTrustsTheEntry() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("juggle-codex-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        var home = base.resolvingSymlinksInPath().path
+        if !home.hasPrefix("/private"), FileManager.default.fileExists(atPath: "/private" + home) { home = "/private" + home }
+        let installer = HookInstaller(home: home)
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("scripts/sessions-hook.sh")
+
+        func row() -> SetupRow {
+            var f = SetupFacts(home: home)
+            f.hooks.folders = installer.status()
+            f.hooks.codexAwaitingApproval = installer.codexHookAwaitingApproval()
+            return SetupWording.hooksRow(f)
+        }
+        XCTAssertEqual(row().button, "Install")
+        XCTAssertNil(row().ask)
+
+        _ = installer.installClaudeCode(script: script, version: [2, 1, 400])
+        XCTAssertEqual(installer.installCodexHook(), .added(["PermissionRequest"]))
+        XCTAssertEqual(row().state, .done)
+        XCTAssertEqual(row().detail, "Added to ~/.claude")
+        XCTAssertEqual(row().ask, SetupWording.codexAsk)
+
+        // The user types /hooks in Codex, and Codex records its trust under the entry's place.
+        try "[hooks.state.\"\(home)/.codex/hooks.json:permission_request:0:0\"]\ntrusted_hash = \"sha256:0\"\n"
+            .write(toFile: home + "/.codex/config.toml", atomically: true, encoding: .utf8)
+        XCTAssertEqual(row().state, .done)
+        XCTAssertNil(row().ask)
+        XCTAssertEqual(row().detail, "In ~/.claude")
+    }
+}

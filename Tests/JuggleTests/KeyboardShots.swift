@@ -29,7 +29,7 @@ final class KeyboardShots: XCTestCase {
 
     private static func session(_ id: String, _ title: String, _ status: SessionStatus, minutes: Double, cwd: String = "",
                                 app: String = "", source: String = "", account: String = "", unseen: Bool = false,
-                                failed: Bool = false, pinned: Bool = false) -> Session {
+                                failed: Bool = false, pinned: Bool = false, live: LiveText? = nil) -> Session {
         let when = Date().addingTimeInterval(-minutes * 60)
         var s = Session(id: id, title: title, cwd: cwd, appBundle: app, termProgram: "", status: status, since: when, lastUpdate: when)
         s.titleSource = .claude
@@ -38,13 +38,16 @@ final class KeyboardShots: XCTestCase {
         s.unseen = unseen
         s.failed = failed
         s.pinned = pinned
+        s.live = live
         return s
     }
 
     private static let mixed: [SessionGroup] = [
         SessionGroup(label: "CLI · \(work)", sessions: [
-            session("a", "Migrate billing to Stripe webhooks", .waiting, minutes: 2, cwd: "~/code/billing", app: iterm, account: work),
-            session("b", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api", app: iterm, account: work),
+            session("a", "Migrate billing to Stripe webhooks", .waiting, minutes: 2, cwd: "~/code/billing", app: iterm, account: work,
+                    live: .allow("Bash", "npm test")),
+            session("b", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api", app: iterm, account: work,
+                    live: .doing("Editing", "RateLimiter.swift", file: true)),
             session("c", "Deploy the preview build", .done, minutes: 9, cwd: "~/code/storefront", app: iterm, account: work,
                     unseen: true, failed: true),
         ]),
@@ -55,15 +58,19 @@ final class KeyboardShots: XCTestCase {
             session("f", "Explain this stack trace", .thinking, minutes: 1, source: "Chrome", account: home),
         ]),
         SessionGroup(label: "Codex", sessions: [
-            session("chatgpt-g", "Port the CSV parser to Rust", .waiting, minutes: 3, app: ChatGPTWatcher.bundleID, source: "Codex"),
-            session("chatgpt-h", "Speed up the date parser", .thinking, minutes: 12, app: ChatGPTWatcher.bundleID, source: "Codex"),
+            session("chatgpt-g", "Port the CSV parser to Rust", .waiting, minutes: 3, app: ChatGPTWatcher.bundleID, source: "Codex",
+                    live: .allow("command", "cargo test")),
+            session("chatgpt-h", "Speed up the date parser", .thinking, minutes: 12, app: ChatGPTWatcher.bundleID, source: "Codex",
+                    live: .doing("Running", "cargo bench")),
         ]),
     ]
 
     private static let filtered: [SessionGroup] = [
         SessionGroup(label: "CLI · \(work)", sessions: [
-            session("bill-1", "Migrate billing to Stripe webhooks", .waiting, minutes: 2, cwd: "~/code/billing", app: iterm, account: work),
-            session("bill-2", "Billing emails: retry soft bounces", .thinking, minutes: 5, cwd: "~/code/mailer", app: iterm, account: work),
+            session("bill-1", "Migrate billing to Stripe webhooks", .waiting, minutes: 2, cwd: "~/code/billing", app: iterm, account: work,
+                    live: .allow("Bash", "npm test")),
+            session("bill-2", "Billing emails: retry soft bounces", .thinking, minutes: 5, cwd: "~/code/mailer", app: iterm, account: work,
+                    live: .doing("Reading", "Mailer.swift", file: true)),
         ]),
         SessionGroup(label: "Desktop app · \(work)", sessions: [
             session("bill-3", "Refund flow for billing v2", .done, minutes: 31, source: "Claude app", account: work),
@@ -75,7 +82,8 @@ final class KeyboardShots: XCTestCase {
             session("p", "Write the release notes", .done, minutes: 20, cwd: "~/code/storefront", app: iterm, account: work, pinned: true),
         ]),
         SessionGroup(label: "CLI · \(work)", sessions: [
-            session("q", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api", app: iterm, account: work),
+            session("q", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api", app: iterm, account: work,
+                    live: .doing("Editing", "RateLimiter.swift", file: true)),
         ]),
     ]
 
@@ -95,8 +103,21 @@ final class KeyboardShots: XCTestCase {
         }
         // Not keyboard mode: exactly today's list.
         try write(Scene(light: false, list: KeyList(groups: Self.mixed, selected: nil, keyboard: false)), "list-mouse-only.png")
+        // The same list with the mouse alone, as the live-line mockups show it, over both backdrops.
+        for light in [false, true] {
+            try write(Scene(light: light, list: KeyList(groups: Self.mixed, selected: nil, keyboard: false)),
+                      "list-mixed-\(light ? "light" : "dark")-backdrop.png")
+        }
         // A pinned row selected: ↩ takes the pin's place.
         try write(Scene(light: false, list: KeyList(groups: Self.pinned, selected: "p")), "list-keyboard-pinned.png")
+    }
+
+    /// The strip closed at the right edge with two sessions that need you (Claude Code and Codex): their violet
+    /// tiles, and their two-line notices beside them (title, then the ask), as `Callout` draws them.
+    @MainActor func testStripNeedsYou() throws {
+        for light in [false, true] {
+            try write(StripScene(light: light, groups: Self.mixed), "strip-collapsed-needs-you-\(light ? "light" : "dark")-backdrop.png")
+        }
     }
 
     @MainActor func testNothingNeedsYou() throws {
@@ -274,5 +295,109 @@ private struct Backdrop: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
+    }
+}
+
+/// The strip closed at the right edge of the screen, as `SessionList` lays it out closed (`stripClosed`), with a
+/// notice beside each row that needs you. Glass is drawn as the other pictures draw it.
+private struct StripScene: View {
+    let light: Bool
+    let groups: [SessionGroup]
+
+    private var height: CGFloat {
+        let rows = groups.reduce(0) { $0 + $1.sessions.count }
+        return Metrics.header + Metrics.search + CGFloat(groups.count) * Metrics.groupLabel + CGFloat(rows) * Metrics.row
+            + CGFloat(rows - groups.count) * Metrics.rowSpacing + Metrics.bottom
+    }
+
+    /// Where each row's middle is, from the top of the strip.
+    private var rowMiddles: [(Session, CGFloat)] {
+        var y = Metrics.header + Metrics.search
+        var result: [(Session, CGFloat)] = []
+        for group in groups {
+            y += Metrics.groupLabel
+            for (i, s) in group.sessions.enumerated() {
+                if i > 0 { y += Metrics.rowSpacing }
+                result.append((s, y + Metrics.row / 2))
+                y += Metrics.row
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        let size = CGSize(width: 620, height: height + 48)
+        let panel = CGRect(x: size.width - Metrics.edge - Metrics.strip, y: 24, width: Metrics.strip, height: height)
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            Backdrop(size: size, light: light)
+            Backdrop(size: size, light: light)
+                .blur(radius: 26)
+                .mask(alignment: .topLeading) { shape.frame(width: panel.width, height: panel.height).offset(x: panel.minX, y: panel.minY) }
+            ZStack {
+                shape.fill(Theme.glassDim)
+                shape.fill(Theme.glassSheen)
+                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)], startPoint: .top, endPoint: .bottom),
+                                   lineWidth: 1)
+            }
+            .frame(width: panel.width, height: panel.height)
+            .offset(x: panel.minX, y: panel.minY)
+            closedList
+                .frame(width: Metrics.strip, alignment: .leading).clipped()
+                .offset(x: panel.minX, y: panel.minY)
+            ForEach(rowMiddles.filter { $0.0.status == .waiting }, id: \.0.id) { session, middle in
+                CalloutLines(session: session, text: session.statusLabel)
+                    .padding(.horizontal, Metrics.calloutPadding)
+                    .frame(height: Metrics.callout)
+                    .frame(maxWidth: Metrics.calloutWidest, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(Capsule().fill(Callout.needsYou))
+                    .background(Capsule().fill(Theme.glassSheen))
+                    .background(Capsule().fill(Theme.glassDim))
+                    .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)],
+                                                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 3)
+                    .alignmentGuide(.leading) { $0[.trailing] - (panel.minX - Metrics.gap) }
+                    .alignmentGuide(.top) { $0[VerticalAlignment.center] - (panel.minY + middle) }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .clipped()
+    }
+
+    /// The list closed: the mark, the search symbol, the groups' rules and the rows' icons.
+    private var closedList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Metrics.symbolGap) {
+                Tile().overlay(Canvas { context, size in
+                    JuggleMark.draw(in: &context, size: size, working: 3, time: 1.4) { _ in 1 }
+                }.frame(width: 30, height: 30))
+            }
+            .padding(.horizontal, Metrics.margin)
+            .padding(.top, Metrics.margin)
+            .frame(height: Metrics.header, alignment: .top)
+            HStack(spacing: Metrics.symbolGap) {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).ink(.quiet).opacity(0.75)
+                    .frame(width: Metrics.symbol)
+            }
+            .padding(.horizontal, Metrics.inner)
+            .frame(height: Metrics.searchField)
+            .padding(.horizontal, Metrics.gutter)
+            .frame(height: Metrics.search, alignment: .top)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(groups) { group in
+                    GroupHeader(group: group, folded: false, bare: true) {}
+                    VStack(spacing: Metrics.rowSpacing) {
+                        ForEach(group.sessions) { s in
+                            SessionRow(session: s, compact: true, action: {}, onPin: {}, onClose: {})
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Metrics.gutter)
+        }
+        .padding(.bottom, Metrics.bottom)
+        .frame(width: Metrics.listWidth, alignment: .leading)
+        .environment(\.stripClosed, true)
     }
 }

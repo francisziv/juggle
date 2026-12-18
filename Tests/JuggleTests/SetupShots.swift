@@ -45,6 +45,8 @@ final class SetupShots: XCTestCase {
             f.chrome.waitingSince = now
         })
         try save(Scene(rows: mixed), "checklist-mixed-dark-mac.png")
+        // On a light Mac it stays Juggle-dark (forced darkAqua); only the desktop behind it changes.
+        try save(Scene(rows: mixed, lightMac: true), "checklist-mixed-light-mac.png")
 
         let allSet = SetupWording.rows(facts { f in
             f.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)]
@@ -65,9 +67,10 @@ final class SetupShots: XCTestCase {
         try save(HookStates(states: hooks.map { ($0.0, SetupWording.hooksRow($0.1), $0.2) }), "checklist-hooks-states.png")
     }
 
-    /// The window on a dark desktop, its title bar sketched.
+    /// The window on a dark (or light) desktop, its title bar sketched.
     private struct Scene: View {
         let rows: [SetupRow]
+        var lightMac = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -86,7 +89,8 @@ final class SetupShots: XCTestCase {
                 .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 12)
                 .padding(.horizontal, 80).padding(.top, 44).padding(.bottom, 52)
                 .background(
-                    LinearGradient(colors: [Color(hex: 0x2A1F4A), Color(hex: 0x15111F), Color(hex: 0x2B1A22)],
+                    LinearGradient(colors: lightMac ? [Color(hex: 0xE4DDF5), Color(hex: 0xF4F2F8), Color(hex: 0xEDE3E6)]
+                                       : [Color(hex: 0x2A1F4A), Color(hex: 0x15111F), Color(hex: 0x2B1A22)],
                                    startPoint: .topTrailing, endPoint: .bottomLeading)
                 )
         }

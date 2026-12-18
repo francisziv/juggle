@@ -138,8 +138,21 @@ final class LiveShots: XCTestCase {
 
     @MainActor func testWidgetNoticeCards() throws {
         let cards = [Self.mixed[3].sessions[0], Self.mixed[0].sessions[0]]
-        let view = Backdrop(width: Metrics.toastWidth + 40, height: 2 * Metrics.toast + 50, clear: true) {
-            VStack(spacing: ToastStack.gap) {
+        // The round button under them, as it stands with these two waiting and one working: two balls resting on
+        // its violet ring (the resting-ball work), drawn from one frame of the real face.
+        let motion = WidgetMotion()
+        motion.update([BallSession(id: "w", status: .thinking, since: 0)] + cards.enumerated().map {
+            BallSession(id: $0.element.id, status: .waiting, since: Double($0.offset))
+        }, now: 0, reduceMotion: false)
+        let disc = ZStack {
+            Circle().fill(Theme.glassDim)
+            Circle().fill(Theme.glassSheen)
+            WidgetFace.face(motion.frame(at: 0, markTime: 2.0), markTime: 2.0)
+        }
+        .frame(width: Metrics.circle, height: Metrics.circle)
+        .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+        let view = Backdrop(width: Metrics.toastWidth + 40, height: 2 * Metrics.toast + 50 + Metrics.circle + 12, clear: true) {
+            VStack(alignment: .trailing, spacing: ToastStack.gap) {
                 ForEach(cards) { s in
                     // `ToastCard`'s content, on the glass the renderer can't draw.
                     let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -153,6 +166,7 @@ final class LiveShots: XCTestCase {
                     .background(s.status == .waiting ? shape.fill(Callout.needsYou) : nil)
                     .modifier(FakeGlass(shape: shape))
                 }
+                disc.padding(.top, 4)
             }
             .padding(20)
         }
