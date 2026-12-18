@@ -12,10 +12,11 @@
 #                              an App Store Connect API key (its .p8 file), to notarise; needs the Developer ID
 #   SPARKLE_FEED_URL, SPARKLE_PUBLIC_KEY
 #                              written into the app (scripts/bundle.sh): with both, it looks for updates there
-#   SPARKLE_PRIVATE_KEY        the key updates are signed with (Sparkle's generate_keys), and
-#   SPARKLE_TOOLS              the folder of Sparkle's own release with bin/generate_appcast: with both, the zip
-#                              is signed and dist/appcast.xml written, its download links under
+#   SPARKLE_PRIVATE_KEY        the key updates are signed with (Sparkle's generate_keys): with it, the zip is
+#                              signed and dist/appcast.xml written, its download links under
 #   SPARKLE_DOWNLOAD_PREFIX    the address the release's files are downloaded from (ends with "/")
+#   SPARKLE_TOOLS              where Sparkle's bin/generate_appcast is (default: the copy Swift Package Manager
+#                              downloaded with the framework, so always the same version)
 #   JUGGLE_BUILD               the build number updates are compared by (default: the commit count)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -82,12 +83,13 @@ if notary_ready; then
   xcrun stapler staple "$DMG"
 fi
 
-if [ -n "${SPARKLE_PRIVATE_KEY:-}" ] && [ -n "${SPARKLE_TOOLS:-}" ]; then
+if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
   echo "== Signing the update and writing the appcast"
+  TOOLS="${SPARKLE_TOOLS:-.build/artifacts/sparkle/Sparkle}"
   FEED="$(mktemp -d)"
   cp "$ZIP" "$FEED/"
   # (The key goes in on standard input, never on the command line.)
-  printf '%s' "$SPARKLE_PRIVATE_KEY" | "$SPARKLE_TOOLS/bin/generate_appcast" --ed-key-file - \
+  printf '%s' "$SPARKLE_PRIVATE_KEY" | "$TOOLS/bin/generate_appcast" --ed-key-file - \
     --download-url-prefix "${SPARKLE_DOWNLOAD_PREFIX:?SPARKLE_DOWNLOAD_PREFIX is needed to write the appcast}" \
     -o "$DIST/appcast.xml" "$FEED"
   rm -rf "$FEED"

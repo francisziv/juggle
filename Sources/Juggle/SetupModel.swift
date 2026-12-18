@@ -142,7 +142,12 @@ final class SetupModel: ObservableObject {
         let paste = extensionFolder == nil
             ? "3. Choose the chrome-extension folder in Juggle's folder, then \"Select\"."
             : "3. Press ⌘⇧G, paste (⌘V: the folder's path is already copied), press Return, then \"Select\"."
-        return """
+        // Chrome keeps loading the extension from where it was: not from a disk image, or a copy macOS moved aside.
+        let path = Bundle.main.bundlePath
+        let move = path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
+            ? "First move Juggle to your Applications folder and open it from there: Chrome keeps loading the extension from where Juggle is.\n\n"
+            : ""
+        return move + """
         In the Chrome page that just opened:
         1. Turn on "Developer mode" (top right).
         2. Click "Load unpacked".

@@ -60,9 +60,9 @@ To try notarising on a Mac: `NOTARY_KEY_PATH=AuthKey_<id>.p8 NOTARY_KEY_ID=… N
 
 ### The Sparkle keys (updates)
 
-1. Download Sparkle 2.11.0 (the version in `Package.swift`) from [its releases](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0) and unpack it.
-2. Run `./bin/generate_keys`. It makes a key pair, keeps the private key in your login keychain, and prints the public key: that is `SPARKLE_PUBLIC_KEY`.
-3. `./bin/generate_keys -x sparkle-private-key.txt` writes the private key to a file. `gh secret set SPARKLE_PRIVATE_KEY < sparkle-private-key.txt`, then delete the file.
+1. Build Juggle once (`swift build`): Swift Package Manager downloads Sparkle (the version in `Package.swift`) with its tools, in `.build/artifacts/sparkle/Sparkle/bin`. Go there (or use those of [Sparkle's own release](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0)).
+2. Run `./generate_keys`. It makes a key pair, keeps the private key in your login keychain, and prints the public key: that is `SPARKLE_PUBLIC_KEY`.
+3. `./generate_keys -x sparkle-private-key.txt` writes the private key to a file. `gh secret set SPARKLE_PRIVATE_KEY < sparkle-private-key.txt`, then delete the file.
 4. Keep a backup of the private key somewhere safe (a password manager). Lose it and every installed copy can no longer be updated: a new key means a new download by hand. Anyone who has it can sign an update that installed copies accept.
 
 With both set, the app's feed is `https://github.com/juggle-team/juggle/releases/latest/download/appcast.xml`: the appcast of the newest **published** release. A draft is never "latest", so a build that isn't published is never offered as an update.
