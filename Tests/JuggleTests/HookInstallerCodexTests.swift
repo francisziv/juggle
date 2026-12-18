@@ -190,6 +190,26 @@ final class HookInstallerCodexTests: XCTestCase {
         XCTAssertFalse(HookInstaller.codexState(of: key, in: "[hooks.state.\"\(key)0\"]\ntrusted_hash = \"x\""))
     }
 
+    /// Codex runs every PermissionRequest hook, and another one may allow the call with no one asked: then Juggle
+    /// takes no Codex request as a question for you (no false "Needs you", however long the call runs).
+    func testAnotherPermissionHookMeansCodexRequestsAreNotTakenAsQuestions() throws {
+        XCTAssertFalse(installer.codexHasOtherPermissionHooks()) // no file: nothing else runs
+        try FileManager.default.createDirectory(atPath: installer.codexHome, withIntermediateDirectories: true)
+        installer.installCodexHook()
+        XCTAssertFalse(installer.codexHasOtherPermissionHooks()) // only Juggle's
+        try write(#"{"hooks": {"PermissionRequest": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-guard"}]}]}}"#,
+                  installer.codexHooksFile)
+        installer.installCodexHook()
+        XCTAssertNotNil(installer.codexHookPlace())
+        XCTAssertTrue(installer.codexHasOtherPermissionHooks())
+        // Another event's hooks don't answer approvals.
+        try write(#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-me"}]}]}}"#, installer.codexHooksFile)
+        XCTAssertFalse(installer.codexHasOtherPermissionHooks())
+        // A file that can't be read: it may hold one.
+        try write("{not json", installer.codexHooksFile)
+        XCTAssertTrue(installer.codexHasOtherPermissionHooks())
+    }
+
     func testNamesEventsAsCodexDoes() {
         XCTAssertEqual(HookInstaller.codexEventLabel("PermissionRequest"), "permission_request")
         XCTAssertEqual(HookInstaller.codexEventLabel("PreToolUse"), "pre_tool_use")

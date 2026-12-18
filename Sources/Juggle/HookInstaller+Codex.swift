@@ -57,6 +57,28 @@ extension HookInstaller {
     @discardableResult
     func removeCodexHook() -> Bool { removeHooks(running: codexCommand, from: codexHooksFile) }
 
+    // MARK: - Other hooks
+
+    /// Whether ~/.codex/hooks.json has a `PermissionRequest` hook besides Juggle's. Codex runs every one, and one of
+    /// them may answer the request itself (allow the call, so no one is asked): then Juggle can't tell whether you
+    /// were asked, and says nothing. A file that can't be read counts as having one.
+    func codexHasOtherPermissionHooks() -> Bool {
+        guard let settings = Self.read(codexHooksFile), case .object = settings else { return true }
+        guard let hooks = settings["hooks"] else { return false }
+        guard case let .object(events) = hooks else { return true }
+        for (event, value) in events where Self.codexEvents.contains(event) {
+            guard case let .array(groups) = value else { return true }
+            for group in groups {
+                guard case let .array(entries)? = group["hooks"] else { return true }
+                for entry in entries {
+                    if case .string(codexCommand)? = entry["command"] { continue }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // MARK: - Whether Codex trusts it
 
     /// Juggle's Codex entry is in ~/.codex/hooks.json but Codex has not been told to trust it yet: the checklist's

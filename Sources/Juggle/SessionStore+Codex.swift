@@ -11,6 +11,9 @@ extension SessionStore {
         let id = ChatGPTWatcher.idPrefix + thread
         switch event {
         case "PermissionRequest":
+            // Another PermissionRequest hook may answer it itself, with no one asked: then it can't be told whether
+            // you were, and a false "Needs you" is worse than none.
+            guard !HookInstaller(home: Config.home).codexHasOtherPermissionHooks() else { return }
             let ask = CodexWording.ask(tool: p.toolName ?? "", input: p.toolInput)
             liveBook.codexRequests[id] = CodexRequest(at: now, ask: ask, callId: p.toolUseId)
             judgeCodexSoon(after: CodexApproval.delay + 0.3)
