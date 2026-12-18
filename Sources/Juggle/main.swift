@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: SessionStore!
     private var panel: PanelController!
     private var server: HookServer!
-    private var hotkey: Hotkey!
+    private var hotkeys: [Hotkey] = []
     private var menuBar: MenuBarItem!
 
     private var quitSource: DispatchSourceSignal?
@@ -33,9 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = PanelController(store: store)
         menuBar = MenuBarItem(store: store, panel: panel)
 
-        // Control+Option+J hides the panel and shows it again, from anywhere.
-        hotkey = Hotkey(keyCode: kVK_ANSI_J, modifiers: controlKey | optionKey) { [weak self] in
-            self?.panel.toggleVisibility()
+        // From anywhere: Control+Option+J opens the list with the keyboard on it (and closes it again);
+        // Control+Option+N goes to the next session that needs you. (Not in the tests' throwaway home:
+        // the shortcuts belong to the Juggle the user runs.)
+        if !Config.isolated {
+            hotkeys = [
+                Hotkey(keyCode: kVK_ANSI_J, modifiers: controlKey | optionKey) { [weak self] in self?.panel.toggleKeyboard() },
+                Hotkey(keyCode: kVK_ANSI_N, modifiers: controlKey | optionKey) { [weak self] in self?.panel.nextNeedsYou() },
+            ]
         }
 
         do {
@@ -67,6 +72,9 @@ enum Config {
 
     /// The home folder Juggle looks in for Claude's folders and keeps its own list under.
     static let home: String = env["JUGGLE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+
+    /// Running in a throwaway home folder (the end-to-end tests), beside the user's own Juggle.
+    static let isolated = home != NSHomeDirectory()
 
     /// Where Juggle keeps its files.
     static var dataFolder: URL {

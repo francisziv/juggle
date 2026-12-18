@@ -293,6 +293,7 @@ struct WaitingCard: View {
             }
             .buttonStyle(.plain)
             .pointer(.pointingHand, menu: true)
+            .help("Jump (\u{2303}\u{2325}N)")
         }
         .padding(.horizontal, Metrics.inner)
         .frame(height: Metrics.card)

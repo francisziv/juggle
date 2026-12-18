@@ -36,9 +36,13 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(HostedMenuItem.make(MenuHeader(store: store), height: MenuMetrics.header))
         menu.addItem(.separator())
 
-        let show = add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget),
-                       symbol: panel.widgetShown ? "eye.slash" : "eye", key: "j")
-        show.keyEquivalentModifierMask = [.control, .option]
+        add(to: menu, "Open List", #selector(openList), symbol: "list.bullet.rectangle", key: "j")
+            .keyEquivalentModifierMask = [.control, .option]
+        add(to: menu, "Next Session That Needs You", store.waitingCount > 0 ? #selector(nextNeedsYou) : nil,
+            symbol: "arrow.right.circle", key: "n")
+            .keyEquivalentModifierMask = [.control, .option]
+        add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget),
+            symbol: panel.widgetShown ? "eye.slash" : "eye")
         menu.addItem(.separator())
 
         header(menu, "Show As")
@@ -82,6 +86,9 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleWidget() { panel.toggleVisibility() }
+    // (Once the menu has closed: the list takes the keyboard after it.)
+    @objc private func openList() { DispatchQueue.main.async { self.panel.toggleKeyboard() } }
+    @objc private func nextNeedsYou() { DispatchQueue.main.async { self.panel.nextNeedsYou() } }
     @objc private func showStrip() { panel.style = .strip }
     @objc private func showButton() { panel.style = .button }
     @objc private func listOnHover() { panel.keepListOpen = false }

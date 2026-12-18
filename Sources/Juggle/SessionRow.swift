@@ -9,6 +9,10 @@ struct SessionRow: View, Equatable {
     var loose = false
     /// Whether the pin and remove buttons may come up under the mouse (see `rowButtonsArmed`).
     var armed = true
+    /// The list has the keyboard (see `ListKeyboard`): only the selected row answers the mouse.
+    var keyboard = false
+    /// The keyboard's selection is on this row.
+    var selected = false
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
@@ -17,7 +21,9 @@ struct SessionRow: View, Equatable {
     @ObservedObject private var hover = RowHover.shared
     /// Under the pointer. Only one row at a time: when rows move under a pointer that holds still, the
     /// row it has left may not hear so until the pointer moves, and would keep its buttons until then.
-    private var hovering: Bool { pointerIn && hover.id == session.id }
+    /// While the list has the keyboard, a pointer that moves takes the selection with it, so only the
+    /// selected row has a plate (one under a pointer that held still while the list scrolled has none).
+    private var hovering: Bool { pointerIn && hover.id == session.id && (!keyboard || selected) }
     @State private var hoveringClose = false
     @State private var hoveringPin = false
 
@@ -28,20 +34,26 @@ struct SessionRow: View, Equatable {
     private static let overhang: CGFloat = -7
     private static let buttonGap: CGFloat = 4
     private static let buttons: CGFloat = 48 + buttonGap + overhang
+    /// What the return glyph covers of the text's width (it stands where the pin does).
+    private static let returnGlyph: CGFloat = 24
 
     /// A row is drawn again only when what it shows changed (the list around it changes often: a
     /// working session reports many times a minute). The actions only ever act on `session`.
     static func == (a: SessionRow, b: SessionRow) -> Bool {
         a.session == b.session && a.compact == b.compact && a.loose == b.loose && a.armed == b.armed
+            && a.keyboard == b.keyboard && a.selected == b.selected
     }
 
     var body: some View {
         let showButtons = hovering && armed
         let restMark: CGFloat = session.pinned ? 14 : 0
+        // The return glyph of the selected row: in the pin's place, until the mouse brings the buttons.
+        let returnMark = selected && !showButtons
+        let cover: CGFloat = showButtons ? Self.buttons - restMark : returnMark ? max(Self.returnGlyph - restMark, 0) : 0
         Button(action: action) {
             HStack(spacing: Metrics.symbolGap) {
                 StatusDot(status: session.status, size: Metrics.symbol, unseen: session.unseen, failed: session.failed,
-                          lifted: hovering && !compact, openAI: session.isOpenAI)
+                          lifted: (hovering || selected) && !compact, openAI: session.isOpenAI)
                     .id(session.status) // restart the animation when the status changes
                     // A new state comes in over the old one instead of replacing it in one frame.
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
@@ -54,13 +66,14 @@ struct SessionRow: View, Equatable {
                     .help(loose ? session.groupLabel : "")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .besideIcons()
-                    // The text has the row's whole width; while the buttons are up, it fades out under them.
+                    // The text has the row's whole width; while the buttons (or the return glyph) are up, it
+                    // fades out under them.
                     .mask(alignment: .trailing) {
                         HStack(spacing: 0) {
                             Color.black
                             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: showButtons ? 16 : 0)
-                            Color.clear.frame(width: showButtons ? Self.buttons - restMark : 0)
+                                .frame(width: cover > 0 ? 16 : 0)
+                            Color.clear.frame(width: cover)
                         }
                     }
             }
@@ -70,6 +83,7 @@ struct SessionRow: View, Equatable {
         .buttonStyle(.plain)
         // (Closed to a strip its words are out of sight, not out of reach: the row still says them.)
         .accessibilityLabel("\(session.spoken(word: session.statusLabel))\(session.marked ? ", changed since you last looked" : "")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         // One place at the end of the row. At rest: the pin of a pinned session. While the mouse is on
         // the row: the remove button and, in that same place, the pin button. All end on the list's
         // right margin.
@@ -81,7 +95,15 @@ struct SessionRow: View, Equatable {
                     .ink(.quiet)
                     .frame(width: 24, height: 24)
                     .padding(.trailing, Self.overhang)
-                    .opacity(session.pinned && !showButtons ? 1 : 0)
+                    .opacity(session.pinned && !showButtons && !returnMark ? 1 : 0)
+                // Return goes to this session.
+                Image(systemName: "return")
+                    .font(.system(size: 10, weight: .semibold))
+                    .ink(.quiet)
+                    .frame(width: 24, height: 24)
+                    .padding(.trailing, Self.overhang)
+                    .opacity(returnMark ? 1 : 0)
+                    .accessibilityHidden(true)
                 HStack(spacing: Self.buttonGap) {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
@@ -123,12 +145,25 @@ struct SessionRow: View, Equatable {
                 .opacity(compact && session.status != .waiting ? 0 : 1)
         }
         .clipShape(RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous))
+        // The row that has the keyboard: a white rim inside its edge, lit from above.
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous)
+                    .strokeBorder(Theme.selectionRim, lineWidth: 1.5)
+                    .allowsHitTesting(false)
+            }
+        }
         // The plate and the buttons come at once under the mouse, and leave gently after it.
         .animation(hovering ? nil : .easeOut(duration: 0.15), value: hovering)
         .animation(.easeOut(duration: 0.2), value: session.status)
         .onHover { inside in
             pointerIn = inside
             if inside { hover.id = session.id } else if hover.id == session.id { hover.id = nil }
+        }
+        // While the list has the keyboard, a pointer moving on this row takes the selection here, also
+        // when it was already on the row before the keyboard moved the selection away.
+        .onContinuousHover { phase in
+            if keyboard, !selected, case .active = phase { ListKeyboard.pointerMoved.send(session.id) }
         }
         .pointer(.pointingHand, menu: true)
         .help(session.tooltip(origin: loose ? session.originLabel : nil))
@@ -137,11 +172,13 @@ struct SessionRow: View, Equatable {
     @ViewBuilder private var plate: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.plate, style: .continuous)
         if session.status == .waiting {
-            let lit = hovering || compact
+            let lit = hovering || compact || selected
             shape.fill(LinearGradient(
                 colors: [Theme.violet.opacity(lit ? 0.30 : 0.20), Theme.violet.opacity(lit ? 0.14 : 0.07)],
                 startPoint: .leading, endPoint: .trailing
             ))
+        } else if selected {
+            shape.fill(Theme.selected)
         } else {
             shape.fill(Theme.raised).opacity(hovering ? 1 : 0)
         }

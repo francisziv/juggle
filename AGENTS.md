@@ -81,7 +81,7 @@ osascript -e 'tell application "System Events" to make login item at end with pr
 
 ## 6. Finish
 
-Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the whole list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
+Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the whole list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** opens the list with the keyboard (type, ↑ ↓, Return) and **Control+Option+N** goes to the next session that needs you, and what is still waiting for a click of theirs, if anything.
 
 ## Updating and removing
 
@@ -90,8 +90,9 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Questions users ask
 
-- "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu, and in the menu of Juggle's icon in the menu bar, which is how to bring back a hidden widget). To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
-- "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
+- "How do I hide / close it?" **Hide Widget** in the right-click menu or in the menu of Juggle's icon in the menu bar (where **Show Widget** brings it back). Control+Option+J opens the list even while the widget is hidden, and hides it again after. To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
+- "The widget disappeared." Choose **Show Widget** in the menu of Juggle's icon in the menu bar, or run `open ~/Applications/Juggle.app`.
+- "Can I change the shortcuts?" They are set in `Sources/Juggle/main.swift` (Control+Option+J opens the list, Control+Option+N goes to the next session that needs you); change the key there and install again.
 - "A session I removed came back." A removed row returns only when that session is active again (a new message, Claude working, a question); restarting Juggle does not bring it back. Rows leave by themselves the moment their session is closed (pinned ones too; the pin comes back with the session).
 - "How do I clear the whole list?" Right-click the widget (or open the menu bar icon's menu) › **Remove All Sessions…**, and confirm. **Clear Finished Sessions** removes only the finished ones they have already looked at.
 - "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.

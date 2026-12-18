@@ -7,6 +7,8 @@ struct FadingScroll<Content: View>: View {
     let height: CGFloat
     /// How wide the column of icons at its left is.
     var iconColumn: CGFloat = 0
+    /// A row to bring into view (by its id): scrolled just enough to show it whole. The keyboard asks.
+    var reveal: ListKeyboard.Reveal?
     @ViewBuilder var content: () -> Content
     /// How strong the fade is at each edge. Kept in an object this view does not watch, so that scrolling
     /// draws the mask again and not every row.
@@ -17,18 +19,32 @@ struct FadingScroll<Content: View>: View {
     private static var reach: CGFloat { 24 }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            content()
-                // Closed to a strip, the list is at its top: the icons that show are the first ones,
-                // which is where pop-ups and the "needs you" card take them to be. (The watcher rolls
-                // it back as the list closes.)
-                .background(ScrollWatcher(reach: Self.reach, atTop: closed) { [fade] in if fade.edges != $0 { fade.edges = $0 } })
+        ScrollViewReader { scroller in
+            ScrollView(.vertical, showsIndicators: false) {
+                content()
+                    // Closed to a strip, the list is at its top: the icons that show are the first ones,
+                    // which is where pop-ups and the "needs you" card take them to be. (The watcher rolls
+                    // it back as the list closes.)
+                    .background(ScrollWatcher(reach: Self.reach, atTop: closed) { [fade] in if fade.edges != $0 { fade.edges = $0 } })
+            }
+            .onChange(of: reveal) { show($0, with: scroller) }
+            // (The list may be built after the keyboard asked: the round widget's list opens then.)
+            .onAppear { show(reveal, with: scroller) }
         }
         .frame(height: height)
         // The fade thins the content itself out towards the edge (so it works on any surface behind it).
         // Over the icons it is only as deep as the air under a row, so an icon at rest is never dimmed
         // (a dimmer icon would read as another state); the text beside them thins out over more.
         .mask { FadeMask(fade: fade, iconColumn: iconColumn, reach: Self.reach) }
+    }
+
+    private func show(_ reveal: ListKeyboard.Reveal?, with scroller: ScrollViewProxy) {
+        guard let reveal else { return }
+        if reveal.animated, !PanelController.reduceMotion {
+            withAnimation(PanelController.stripMotion) { scroller.scrollTo(reveal.id) }
+        } else {
+            scroller.scrollTo(reveal.id)
+        }
     }
 }
 

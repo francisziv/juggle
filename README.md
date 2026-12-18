@@ -85,7 +85,8 @@ When a session finishes, hits an error or needs you while the list is closed, a 
 
 ### And more
 
-- **Control+Option+J** hides or shows Juggle from anywhere.
+- **Control+Option+J** opens the list from anywhere with the keyboard on it: type to search, ↑ and ↓ to move, Return to go.
+- **Control+Option+N** goes straight to the next session that needs you, the one waiting longest first.
 - Group sessions by account, and fold the groups you don't need.
 - Pin a session to the top, or search: Return goes to the first match.
 - Keep the list open instead of opening it on hover.
