@@ -4,11 +4,11 @@ import XCTest
 /// The hook installer is a port of scripts/add_hooks.py and must do exactly what it does. Every test runs in a
 /// made-up home folder in the temporary folder; nothing here reads or writes the real ~/.claude.
 final class HookInstallerTests: XCTestCase {
-    private var home = ""
+    var home = ""
     private var installer: HookInstaller { HookInstaller(home: home) }
     private var command: String { home + "/.claude/hooks/sessions-hook.sh" }
 
-    private static let repo = URL(fileURLWithPath: #filePath)
+    static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
     override func setUpWithError() throws {
@@ -26,21 +26,21 @@ final class HookInstallerTests: XCTestCase {
 
     // MARK: - Building a home
 
-    private func folder(_ name: String) throws -> String {
+    func folder(_ name: String) throws -> String {
         let path = home + "/" + name
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         return path
     }
 
-    private func write(_ text: String, _ path: String) throws {
+    func write(_ text: String, _ path: String) throws {
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try text.write(toFile: path, atomically: false, encoding: .utf8)
     }
 
-    private func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+    func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
 
-    /// A home with every kind of config folder add_hooks.py tells apart.
-    private func buildHome() throws {
+    /// A home with every kind of config folder add_hooks.py tells apart, and Codex.
+    func buildHome() throws {
         let fm = FileManager.default
         // ~/.claude, with settings of its own, another hook, text Python escapes, and a fraction.
         try write("""
@@ -65,6 +65,11 @@ final class HookInstallerTests: XCTestCase {
         try fm.createSymbolicLink(atPath: home + "/.claude-linked/settings.json", withDestinationPath: home + "/shared/settings.json")
         // A config folder Juggle saw in use elsewhere (CLAUDE_CONFIG_DIR), from its profiles.json.
         try write("{\"hooks\": {\"StopFailure\": []}}", home + "/elsewhere/cfg/settings.json")
+        // Codex, with a hook of the user's own (it stays first: Codex keys a hook's approval by its place).
+        try write("""
+        {"hooks": {"PermissionRequest": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-guard"}]}]},
+         "note": "caf\\u00e9"}
+        """, home + "/.codex/hooks.json")
         try write("""
         [{"kind": "desktop", "real": "\(home)/Library/Application Support/Claude", "path": "x", "lastSeen": 0},
          {"kind": "cli", "real": "\(home)/elsewhere/cfg/", "path": "x", "lastSeen": 0}]
@@ -72,7 +77,7 @@ final class HookInstallerTests: XCTestCase {
     }
 
     /// Every file under the home, by path: its text, or where a link points.
-    private func snapshot() throws -> [String: String] {
+    func snapshot() throws -> [String: String] {
         var result: [String: String] = [:]
         let fm = FileManager.default
         guard let walker = fm.enumerator(atPath: home) else { return result }
@@ -95,7 +100,7 @@ final class HookInstallerTests: XCTestCase {
     func testDoesExactlyWhatAddHooksDoes() throws {
         let python = "/usr/bin/python3"
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: python), "no python3 here")
-        for version in ["2.1.300", "2.1.400", "1.0.0"] {
+        for version in ["2.1.300", "2.1.400", "2.0.45", "2.1.118", "1.0.0"] {
             try buildHome()
             try write("#!/bin/sh\necho '\(version) (Claude Code)'\n", home + "/bin/claude")
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home + "/bin/claude")
@@ -117,6 +122,7 @@ final class HookInstallerTests: XCTestCase {
             for folder in installer.configFolders() {
                 _ = installer.addClaudeCodeHooks(to: folder + "/settings.json", version: HookInstaller.version(in: version))
             }
+            installer.installCodexHook()
             let fromSwift = try snapshot()
 
             XCTAssertEqual(fromSwift.keys.sorted(), fromPython.keys.sorted(), "Claude Code \(version)")
@@ -137,8 +143,10 @@ final class HookInstallerTests: XCTestCase {
             for folder in installer.configFolders() {
                 _ = installer.addClaudeCodeHooks(to: folder + "/settings.json", version: [2, 1, 400])
             }
+            installer.installCodexHook()
             if swift {
                 for folder in installer.configFolders() { installer.removeClaudeCodeHooks(from: folder + "/settings.json") }
+                installer.removeCodexHook()
             } else {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: python)
@@ -192,9 +200,10 @@ final class HookInstallerTests: XCTestCase {
 
     func testNewerEventsOnlyForANewEnoughClaudeCodeOrWhenAlreadyUsed() throws {
         let path = home + "/.claude/settings.json"
-        XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 1, 266]), .added(HookInstaller.events))
+        XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 0, 44]), .added(HookInstaller.events))
         XCTAssertNil(read(path + ".bak"), "no backup of a file that was not there")
-        XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 1, 267]), .added(["StopFailure"]))
+        XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 1, 118]), .added(["PermissionRequest"]))
+        XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 1, 267]), .added(["PostToolUseFailure", "StopFailure"]))
         XCTAssertEqual(installer.addClaudeCodeHooks(to: path, version: [2, 2, 0]), .added(["Interrupt"]))
         let other = home + "/.claude-x/settings.json"
         try write("{\"hooks\": {\"Interrupt\": []}}", other)
@@ -240,11 +249,6 @@ final class HookInstallerTests: XCTestCase {
         XCTAssertNil(HookInstaller.version(in: "command not found"))
     }
 
-    func testCodexHookIsAStubUntilTheIntegratorFillsItIn() {
-        XCTAssertFalse(installer.installCodexHook())
-        XCTAssertFalse(installer.codexHookAwaitingApproval())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/.codex"))
-    }
 }
 
 /// Reading and writing settings.json the way Python's json module does.

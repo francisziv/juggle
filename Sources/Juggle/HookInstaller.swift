@@ -1,7 +1,8 @@
 import Foundation
 
-/// Adds the Juggle hook to Claude Code, from the app: what `install.sh` does with `scripts/add_hooks.py`, for a
-/// copy of Juggle that came without the repository (the downloaded app) and for the "Set Up Juggle" window.
+/// Adds the Juggle hook to Claude Code (and to Codex: `HookInstaller+Codex.swift`), from the app: what `install.sh`
+/// does with `scripts/add_hooks.py`, for a copy of Juggle that came without the repository (the downloaded app) and
+/// for the "Set Up Juggle" window.
 ///
 /// It is a port of `add_hooks.py` and must stay one: the same config folders, in the same order; the same
 /// entries for the same events in each `settings.json`; the same backup (`settings.json.bak`, only when a file
@@ -17,9 +18,14 @@ struct HookInstaller {
     /// Events only newer versions of Claude Code know, with the version that knows them for sure, in
     /// add_hooks.py's order (`NEWER_EVENTS`). One is added when the Claude Code here is at least that new, or when
     /// the settings file already uses it (an older Claude Code skips an event it does not know, with a warning).
-    static let newerEvents: [(event: String, since: [Int])] = [("StopFailure", [2, 1, 267]), ("Interrupt", [2, 1, 335])]
+    /// PermissionRequest names the exact call a permission prompt is about (the ask's words); PostToolUseFailure ends
+    /// a call that failed (the activity's).
+    static let newerEvents: [(event: String, since: [Int])] = [
+        ("PermissionRequest", [2, 0, 45]), ("PostToolUseFailure", [2, 1, 119]),
+        ("StopFailure", [2, 1, 267]), ("Interrupt", [2, 1, 335]),
+    ]
     /// Events whose entry needs a matcher (`NEEDS_MATCHER`).
-    static let needsMatcher: Set<String> = ["PreToolUse", "PostToolUse"]
+    static let needsMatcher: Set<String> = ["PreToolUse", "PostToolUse", "PermissionRequest", "PostToolUseFailure"]
 
     /// The home folder: the user's (`Config.home`), or a made-up one in the tests.
     let home: String
@@ -128,7 +134,11 @@ struct HookInstaller {
 
     /// `remove()`: takes the hook out of one settings file again. Whether the file changed.
     @discardableResult
-    func removeClaudeCodeHooks(from path: String) -> Bool {
+    func removeClaudeCodeHooks(from path: String) -> Bool { removeHooks(running: hookCommand, from: path) }
+
+    /// `remove()`: takes every entry that runs `command` out of one hooks file (Claude Code's settings.json or
+    /// Codex's hooks.json), and any group or event left empty. Whether the file changed.
+    func removeHooks(running command: String, from path: String) -> Bool {
         guard var settings = Self.read(path), case .object = settings, case var .object(events)? = settings["hooks"] else {
             return false
         }
@@ -141,7 +151,7 @@ struct HookInstaller {
                 guard case .object = group else { return false }
                 guard case let .array(entries) = group["hooks"] ?? .array([]) else { return false }
                 let others = entries.filter { entry in
-                    if case .string(hookCommand)? = entry["command"] { return false }
+                    if case .string(command)? = entry["command"] { return false }
                     return true
                 }
                 changed = changed || others.count != entries.count
@@ -173,7 +183,7 @@ struct HookInstaller {
 
     /// Writes a settings file as add_hooks.py does: its folder made if need be, a copy of the old file kept as
     /// settings.json.bak, then the file itself written over (in place, so a link stays a link).
-    private func write(_ settings: SettingsJSON, to path: String) throws {
+    func write(_ settings: SettingsJSON, to path: String) throws {
         let fm = FileManager.default
         try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         if fm.fileExists(atPath: path), let old = fm.contents(atPath: path) {
@@ -249,29 +259,6 @@ struct HookInstaller {
         return report
     }
 
-    // (The integrator's TODOs below are meant to be found: the lint rule against TODOs is off for them.)
-    // swiftlint:disable todo
-
-    /// The Codex hook (spec §4: Codex's `PermissionRequest`, in ~/.codex/hooks.json, so a Codex session waiting
-    /// for approval shows as needing you). Juggle never marks the hook trusted itself: Codex asks the user once.
-    ///
-    /// TODO(integrator): mirror the Codex part of scripts/add_hooks.py exactly once it is final (which file,
-    /// which events, the same backup and merge rules), and test it against a made-up ~/.codex the way
-    /// `HookInstallerTests` tests the Claude Code part. Until then this adds nothing and says so.
-    func installCodexHook(codexHome: String? = nil) -> Bool {
-        _ = codexHome ?? join(home, ".codex")
-        return false
-    }
-
-    /// Whether the Codex hook is written but Codex has not been told to trust it yet (the checklist's second line,
-    /// `Codex: type /hooks once to approve it`).
-    ///
-    /// TODO(integrator): read it from Codex's own record once the Codex hook ships (spec §4.2: an untrusted hook
-    /// has no `trusted_hash`). Never write that record.
-    func codexHookAwaitingApproval() -> Bool { false }
-
-    // swiftlint:enable todo
-
     // MARK: - Claude Code itself
 
     /// Where Claude Code's `claude` command usually is. An app started from the Finder gets a short PATH that
@@ -324,9 +311,9 @@ struct HookInstaller {
 
     // MARK: - Paths
 
-    private func join(_ a: String, _ b: String) -> String { (a as NSString).appendingPathComponent(b) }
+    func join(_ a: String, _ b: String) -> String { (a as NSString).appendingPathComponent(b) }
 
-    private func isDirectory(_ path: String) -> Bool {
+    func isDirectory(_ path: String) -> Bool {
         var dir: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
     }
@@ -340,7 +327,7 @@ struct HookInstaller {
     }
 
     /// `Path.resolve()`: links followed (and /private kept, unlike `URL.resolvingSymlinksInPath`).
-    private static func resolved(_ path: String) -> String {
+    static func resolved(_ path: String) -> String {
         guard let real = realpath(path, nil) else { return path }
         defer { free(real) }
         return String(cString: real)
