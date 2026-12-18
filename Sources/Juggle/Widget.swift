@@ -12,11 +12,7 @@ struct WidgetButton: View {
 
     /// What the button shows, in words.
     private var summary: String {
-        var parts: [String] = []
-        if store.waitingCount > 0 { parts.append("\(store.waitingCount) need\(store.waitingCount == 1 ? "s" : "") you") }
-        if store.thinkingCount > 0 { parts.append("\(store.thinkingCount) working") }
-        if store.unseenCount > 0 { parts.append("\(store.unseenCount) changed since you last looked") }
-        return parts.isEmpty ? "Nothing new" : parts.joined(separator: ", ")
+        WidgetSpeech.summary(sessions: store.sessions, working: store.thinkingCount, unseen: store.unseenCount)
     }
 
     var body: some View {

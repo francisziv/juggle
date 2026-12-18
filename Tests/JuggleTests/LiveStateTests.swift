@@ -123,3 +123,29 @@ final class LiveStateTests: XCTestCase {
         XCTAssertEqual(back, expected)
     }
 }
+
+/// The round button's words for VoiceOver: the counts, and what the resting sessions ask.
+final class WidgetSpeechTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func session(_ id: String, _ status: SessionStatus, _ live: LiveText? = nil) -> Session {
+        var s = Session(id: id, title: id, cwd: "/tmp/\(id)", appBundle: "", termProgram: "", status: status,
+                        since: t0, lastUpdate: t0)
+        s.live = live
+        return s
+    }
+
+    func testSaysWhatTheWaitingSessionsAsk() {
+        let sessions = [session("a", .waiting, .allow("Bash", "npm test")), session("b", .thinking, .doing("Editing", "a.swift", file: true))]
+        XCTAssertEqual(WidgetSpeech.summary(sessions: sessions, working: 3, unseen: 2),
+                       "1 needs you: Allow Bash: npm test, 3 working, 2 changed since you last looked")
+    }
+
+    func testCountsEveryWaitingSessionButSpeaksAtMostThreeAsks() {
+        let sessions = (1...5).map { session("s\($0)", .waiting, $0 == 2 ? nil : .allow("Bash", "make t\($0)")) }
+        XCTAssertEqual(WidgetSpeech.summary(sessions: sessions, working: 0, unseen: 0),
+                       "5 need you: Allow Bash: make t1; Allow Bash: make t3")
+        XCTAssertEqual(WidgetSpeech.summary(sessions: [], working: 0, unseen: 0), "Nothing new")
+        XCTAssertEqual(WidgetSpeech.summary(sessions: [session("a", .waiting)], working: 1, unseen: 0), "1 needs you, 1 working")
+    }
+}
