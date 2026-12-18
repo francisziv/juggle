@@ -94,7 +94,8 @@ enum CommandPhrase {
     private static let secretFlags: Set<String> = ["-H", "--header", "--password", "--token", "--key", "--user",
                                                    "--auth", "--cookie", "--secret", "--api-key"]
     /// Programs where "-u" and "-p" mean a user and a password (elsewhere they mean other things:
-    /// `git push -u`, `mkdir -p`).
+    /// `git push -u`, `mkdir -p`). They mean the same after a `login` subcommand, whatever the program
+    /// (`docker login`, `podman login`, `helm registry login`, `npm login`).
     private static let loginPrograms: Set<String> = ["curl", "wget", "http", "https", "mysql", "mysqldump", "mariadb",
                                                      "psql", "pg_dump", "redis-cli", "mongo", "mongosh", "sshpass"]
     private static let secretWords = ["token", "key", "secret", "pass", "auth", "cookie", "session"]
@@ -140,14 +141,15 @@ enum CommandPhrase {
         var words: [String] = []
         var skipNext = false
         var program = ""
+        var loggingIn = false
         for t in tokens(line) {
-            if t.kind == .op { words.append(t.text); program = ""; continue }
+            if t.kind == .op { words.append(t.text); program = ""; loggingIn = false; continue }
             if skipNext { skipNext = false; continue }
             let w = t.text
             if t.quoted { words.append("…"); continue }
             if !w.hasPrefix("-"), isSetting(w) { continue } // NAME=value, before the program or after it
-            if program.isEmpty { program = (w as NSString).lastPathComponent }
-            let login = loginPrograms.contains(program)
+            if program.isEmpty { program = (w as NSString).lastPathComponent } else if w == "login" { loggingIn = true }
+            let login = loginPrograms.contains(program) || loggingIn
             if secretFlags.contains(w) || (login && (w == "-u" || w == "-p")) {
                 words.append(w)
                 skipNext = true
@@ -256,10 +258,12 @@ enum CommandPhrase {
         }
         var parts = [program]
         var skipNext = false
+        var loggingIn = false
         for t in rest where parts.count < 3 {
             let w = t.text
             if skipNext { skipNext = false; continue }
-            if secretFlags.contains(w) || (loginPrograms.contains(program) && (w == "-u" || w == "-p")) { skipNext = true }
+            if w == "login" { loggingIn = true }
+            if secretFlags.contains(w) || ((loginPrograms.contains(program) || loggingIn) && (w == "-u" || w == "-p")) { skipNext = true }
             if t.kind == .op || t.quoted || w.isEmpty || w.hasPrefix("-") || w.hasPrefix("$") || w.contains("=")
                 || isURL(w) || looksLikeKey(w) || namesSecret(w) || w.contains("`") || w == "…" { continue }
             parts.append(w.contains("/") ? (w as NSString).lastPathComponent : w)

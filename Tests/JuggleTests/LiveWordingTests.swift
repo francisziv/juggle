@@ -80,10 +80,20 @@ final class LiveWordingTests: XCTestCase {
         XCTAssertEqual(CommandPhrase.forAsk("mysql -psecret -uroot db"), "mysql -p -u db")
         XCTAssertEqual(CommandPhrase.forAsk("curl -ume:pw https://example.com"), "curl -u example.com")
         XCTAssertEqual(CommandPhrase.forAsk("deploy --env=prod"), "deploy --env=prod")
+        // After a `login` subcommand, -u and -p are a user and a password, whatever the program.
+        XCTAssertEqual(CommandPhrase.forAsk("docker login -u me -p hunter2 registry.io"), "docker login -u -p registry.io")
+        XCTAssertEqual(CommandPhrase.forAsk("podman login -p hunter2 quay.io"), "podman login -p quay.io")
+        XCTAssertEqual(CommandPhrase.forAsk("docker login -phunter2 registry.io"), "docker login -p registry.io")
+        XCTAssertEqual(CommandPhrase.forAsk("helm registry login -u me -p hunter2 r.io"), "helm registry login -u -p r.io")
+        // Not elsewhere, nor after the command that logged in.
+        XCTAssertEqual(CommandPhrase.forAsk("git push -u origin main"), "git push -u origin main")
+        XCTAssertEqual(CommandPhrase.forAsk("docker login -p pw r.io && mkdir -p build"), "docker login -p r.io && mkdir -p build")
         // And the activity line, which names a command in three words at most.
         XCTAssertEqual(CommandPhrase.activity("curl -u me:pw https://example.com").text, "Fetching example.com")
         XCTAssertEqual(CommandPhrase.activity("echo $(curl -u me:pw https://x.io)").text, "Running echo")
         XCTAssertEqual(CommandPhrase.activity("psql -U you -p 5432 mydb").text, "Running psql you mydb")
+        XCTAssertEqual(CommandPhrase.activity("podman login -p hunter2 quay.io").text, "Running podman login quay.io")
+        XCTAssertEqual(CommandPhrase.activity("docker login -u me -p hunter2 r.io").text, "Running docker login r.io")
     }
 
     func testMessagesAndNothingUsable() {
