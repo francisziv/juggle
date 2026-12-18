@@ -35,9 +35,14 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp scripts/sessions-hook.sh "$APP/Contents/Resources/sessions-hook.sh"
 rm -rf "$APP/Contents/Resources/chrome-extension"
 cp -R chrome-extension "$APP/Contents/Resources/chrome-extension"
-# Sparkle, as built (ditto keeps the framework's links, which its signature covers).
-rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
-ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+# Sparkle, as built (ditto keeps the framework's links, which its signature covers), without its XPC
+# services: only a sandboxed app uses them, and Juggle isn't sandboxed. That changes the framework, so it
+# is signed again (for this Mac; release.sh signs it with the Developer ID).
+FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$FRAMEWORK"
+ditto "$BIN/Sparkle.framework" "$FRAMEWORK"
+rm -rf "$FRAMEWORK/XPCServices" "$FRAMEWORK/Versions/B/XPCServices"
+codesign --force --sign - "$FRAMEWORK" >/dev/null 2>&1 || true
 
 UPDATES=""
 if [ -n "${SPARKLE_FEED_URL:-}" ] && [ -n "${SPARKLE_PUBLIC_KEY:-}" ]; then

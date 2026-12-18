@@ -147,7 +147,7 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 
 ## Contributing
 
-`bash scripts/check.sh` runs what CI runs: lint, type check, unit and end-to-end tests. If a change alters what Juggle looks like, `bash scripts/readme-shots.sh` redraws this page's pictures.
+`bash scripts/check.sh` runs what CI runs: lint, type check, unit and end-to-end tests. If a change alters what Juggle looks like, `bash scripts/readme-shots.sh` redraws this page's pictures. How a release is built, signed and published: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Sponsors
 
