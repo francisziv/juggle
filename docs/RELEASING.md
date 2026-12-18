@@ -72,7 +72,7 @@ With both set, the app's feed is `https://github.com/juggle-team/juggle/releases
 1. Make sure `main` is green in CI and has what you want to ship.
 2. Pick the version (`1.2.0`) and tag that commit: `git tag v1.2.0 && git push origin v1.2.0`.
 3. The **Release** workflow runs (Actions tab). It takes a few minutes, most of it waiting for Apple's notary service.
-4. If every secret was there, the release is published. If not, it is a draft and the run's summary says why; fix the secrets, delete the draft and the tag (`git push --delete origin v1.2.0`), and tag again.
+4. If every secret was there (the Sparkle keys too: a release without its `appcast.xml` would become "latest" and break every installed copy's update check), the release is published. If not, it is a draft and the run's summary says why; fix the secrets, delete the draft and the tag (`git push --delete origin v1.2.0`), and tag again.
 5. Check the download on a Mac that has never run Juggle: open the disk image, drag Juggle to Applications, open it. It must open without a Gatekeeper warning (`spctl -a -vv /Applications/Juggle.app` says `source=Notarized Developer ID`), and the **Set Up Juggle** window must come up.
 6. Publish the cask (below).
 
@@ -98,7 +98,7 @@ People install it with `brew install --cask juggle-team/tap/juggle`. The cask sa
 The README must not offer a download before there is one. When the first release is published (signed, notarised, with Sparkle on), change in the same pull request:
 
 - **README, Install:** put the download first: "Download [Juggle](https://github.com/juggle-team/juggle/releases/latest) (the `.dmg`), drag it to Applications and open it; or `brew install --cask juggle-team/tap/juggle`." Say that it needs macOS 13 or later and nothing else (no Xcode tools), and that the **Set Up Juggle** window adds the Claude Code hooks and walks through the desktop app and Chrome. Keep "With Claude Code" and "By hand" as the way to build from source.
-- **README, "Nothing leaves your Mac" and Privacy:** the downloaded app connects to one place: it asks GitHub for `appcast.xml` (the list of new versions), at most once a day and only if you said yes when it asked, or when you choose **Check for Updates…**; it sends no information about your Mac (Sparkle's system profile stays off). A build from source makes no connections of its own. Replace "the app makes no connections of its own" with that.
+- **README, "Nothing leaves your Mac" and Privacy:** already say that the downloaded app asks GitHub for `appcast.xml` only when you allow it, and that a build from source makes no connections of its own. Check they still match what the release does (at most once a day; Sparkle's system profile off).
 - **README, Update and remove:** the downloaded app updates itself (or **Check for Updates…** in the menu bar icon's menu). To remove it: quit it and drag it to the Trash (or `brew uninstall --cask juggle`); its hook stays in each Claude Code config folder's `settings.json` until you run `uninstall.sh` from this repository. The Accessibility switch now survives updates (same Developer ID); only builds from source need it turned on again.
 - **README:** "Juggle is new (first released in …)" if the date changes; a downloads badge if you like.
 - **docs/GUIDE.md:** **Check for Updates…** in the menus, and the question Sparkle asks on the second launch.

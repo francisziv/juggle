@@ -36,7 +36,7 @@ You start Claude Code in a terminal, hand Codex another task, leave a claude.ai 
 - **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs and still has them. Close, archive or delete it and it goes.
 - **One click goes back.** To its tab in iTerm or Terminal, its editor, its Claude app window (in the copy signed in to the right account), its claude.ai tab, or the chat or Codex session in the ChatGPT app. A terminal session you closed is continued with `claude --resume`.
 - **Two ways to keep it, both out of the way.** A strip one icon wide at either edge of the screen, where hovering slides the list out with every icon kept in its row. Or a round widget you drag anywhere, juggling one ball for each session at work, with a count of what changed since you looked; hover it and the list opens beside it.
-- **Nothing leaves your Mac.** No account, no server, no analytics: the app makes no connections of its own and listens only on `127.0.0.1`. [What it reads](#privacy).
+- **Nothing leaves your Mac.** No account, no server, no analytics: the app listens only on `127.0.0.1`, and its only connection of its own is the downloaded app asking GitHub whether there is an update, when you allow it. [What it reads](#privacy).
 
 Juggle never types into your sessions or answers for you: it watches, and takes you there. It is free, MIT-licensed and for macOS only.
 
@@ -57,6 +57,8 @@ bash install.sh                 # builds the app, adds the Claude Code (and Code
 bash scripts/setup-chrome.sh    # optional: claude.ai in Chrome
 bash install.sh --watch-desktop # optional: the Claude desktop app
 ```
+
+The first build needs the network: Swift Package Manager downloads Sparkle, the update framework (a prebuilt binary from its GitHub releases). A copy built from source never starts it.
 
 For the Claude desktop app, System Settings opens on Privacy & Security › Accessibility: **turn on the switch next to Juggle**. Nothing from the desktop app shows up until you do. ChatGPT and Codex are listed with no setup; for Juggle to see when Codex waits for your approval, approve its hook once inside Codex: type `/hooks` (Codex asks for this for any hook added from outside it).
 
@@ -110,7 +112,7 @@ Several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several
 
 ## Privacy
 
-Everything stays on your Mac. The app makes no network connections of its own, only listens on `127.0.0.1`, and keeps its list in `~/Library/Application Support/Juggle`.
+Everything stays on your Mac. Juggle only listens on `127.0.0.1` and keeps its list in `~/Library/Application Support/Juggle`. A copy built from source makes no network connections of its own. The signed app you download asks GitHub for its update feed (`appcast.xml`) when you choose **Check for Updates…**, and by itself only if you said yes when it asked; that request carries nothing about your sessions.
 
 <details>
 <summary><b>Exactly what Juggle reads</b></summary>

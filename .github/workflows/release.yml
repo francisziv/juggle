@@ -5,9 +5,10 @@ name: Release
 # and the Homebrew cask. docs/RELEASING.md lists the secrets and how to make them.
 #
 # Each secret that is missing turns its part off, and the build still goes through. But only a build that is
-# signed with the Developer ID and notarised is published; any other stays a draft, so nothing unsigned is
-# ever offered as the real download (a draft is seen only by the maintainers, and is never "latest", so no
-# copy of Juggle finds it as an update either).
+# signed with the Developer ID, notarised and has its appcast (the Sparkle keys) is published; any other stays
+# a draft, so nothing unsigned is ever offered as the real download, and the latest release always carries the
+# appcast.xml that installed copies look for (a draft is seen only by the maintainers, and is never "latest",
+# so no copy of Juggle finds it as an update either).
 on:
   push:
     tags: ["v*"]
@@ -107,9 +108,13 @@ jobs:
           VERSION="${TAG#v}"
           FILES=("dist/Juggle-$VERSION.dmg" "dist/Juggle-$VERSION.zip" "dist/juggle.rb")
           [ -f dist/appcast.xml ] && FILES+=("dist/appcast.xml")
-          if [ -n "${KEYCHAIN:-}" ] && [ -n "${NOTARY_KEY_PATH:-}" ]; then
+          if [ -n "${KEYCHAIN:-}" ] && [ -n "${NOTARY_KEY_PATH:-}" ] && [ -f dist/appcast.xml ]; then
             DRAFT=()
-            echo "Signed and notarised: publishing."
+            echo "Signed, notarised and with its appcast: publishing."
+          elif [ ! -f dist/appcast.xml ]; then
+            DRAFT=(--draft)
+            # (Published, it would be "latest" with no appcast.xml, and every installed copy's update check would fail.)
+            echo "::warning::No appcast (Sparkle keys missing): the release is a draft only."
           else
             DRAFT=(--draft)
             echo "::warning::Not signed with a Developer ID and notarised: the release is a draft only."
