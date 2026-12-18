@@ -64,10 +64,10 @@ For the Claude desktop app, System Settings opens on Privacy & Security › Acce
 
 ### Two ways to keep it
 
-<img src="docs/images/modes.gif" alt="Two screens side by side. Left: a strip of session icons at the screen's right edge widens into the full list. Right: a round button in the corner, juggling balls for the sessions at work with a count of 2 on its rim, and the list opening above it.">
+<img src="docs/images/modes.gif" alt="Two screens side by side. Left: a strip of session icons at the screen's right edge widens into the full list. Right: a round button in the corner, juggling balls for the sessions at work, a violet ball resting at the bottom of its violet ring for the session that needs you, and a count of 2 on its rim, and the list opening above it.">
 
 - **Side strip:** sits at the edge of your screen. Hover it and the list slides out, each session in the row its icon was in.
-- **Round widget:** a button you put anywhere. It juggles one ball per working session and pulses violet when one needs you.
+- **Round widget:** a button you put anywhere. It juggles one ball per working session; a session that needs you drops its ball to the bottom of the button until you handle it, and the ring turns violet.
 
 Pick one under **Show As** in the menu bar icon's menu.
 
