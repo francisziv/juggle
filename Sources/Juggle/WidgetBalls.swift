@@ -62,38 +62,26 @@ enum BallTiming {
     static let fade = 0.2
     /// The others sliding over (spring 0.35 / 0.85): settled well within this.
     static let slide = 0.6
-    /// The ring: two breaths of 1.2 s (opacity 1 → 0.45 → 1); it turns violet in a blink as the ball lands, and
-    /// fades back to the gradient over 0.3 s once nothing waits.
+    /// The ring: two breaths of 1.2 s (opacity 1 → 0.45 → 1); it turns violet as the ball lands, over the same
+    /// 0.3 s as the ball (`tint`), and fades back to the gradient over 0.3 s once nothing waits.
     static let breath = 1.2
     static let breaths = 2.0
-    static let ringIn = 0.1
+    static let ringIn = tint
     static let ringFade = 0.3
     /// A session that needs you again this soon after being tossed up fades in instead of falling.
     static let repeatWindow = 20.0
     /// The falling ball's tail: as the juggling balls' (4 steps back, 0.07 of the knot's time apart).
     static let tailStep = 0.07 / 0.85
+    /// How long the falling ball's tail takes to run into its slot after it lands.
+    static let tailDrain = 4 * tailStep
 }
 
 enum Ease {
     static func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
 
-    /// A CSS-style cubic Bézier timing curve: the curve's y where its x is `t`.
-    static func bezier(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ t: Double) -> Double {
-        let t = clamp(t)
-        func coordinate(_ a: Double, _ b: Double, _ s: Double) -> Double {
-            3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s
-        }
-        // x(s) rises from 0 to 1: halve the interval until it is close enough.
-        var low = 0.0, high = 1.0, s = t
-        for _ in 0..<40 {
-            s = (low + high) / 2
-            if coordinate(x1, x2, s) < t { low = s } else { high = s }
-        }
-        return coordinate(y1, y2, s)
-    }
-
-    /// Gravity: slow from rest, fast at the bottom.
-    static func fall(_ t: Double) -> Double { bezier(0.55, 0, 1, 0.45, t) }
+    /// Gravity: the height fallen grows with the square of the time (with the sideways move at a steady pace,
+    /// the path is a parabola).
+    static func fall(_ t: Double) -> Double { let t = clamp(t); return t * t }
 
     static func out(_ t: Double) -> Double { let t = clamp(t); return 1 - (1 - t) * (1 - t) }
 

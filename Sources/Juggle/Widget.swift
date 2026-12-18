@@ -177,22 +177,23 @@ struct JuggleMark: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active || reduceMotion)) { timeline in
             Canvas { context, size in
                 Self.draw(in: &context, size: size, working: working,
-                          time: timeline.date.timeIntervalSinceReferenceDate * 0.85) { Self.pace($0) }
+                          time: timeline.date.timeIntervalSinceReferenceDate * 0.85, tails: !reduceMotion) { Self.pace($0) }
             }
         }
     }
 
     /// The mark at `time` (in the balls' own units: a pace of 1 goes round the knot once every 2π), with
     /// `working` balls, ball `i` going at `pace(i)`. A function of its own so a picture can be drawn at any moment.
-    static func draw(in context: inout GraphicsContext, size: CGSize, working: Int, time: Double,
+    /// `tails`: each ball's short motion tail (none with Reduce Motion, where the balls stand still).
+    static func draw(in context: inout GraphicsContext, size: CGSize, working: Int, time: Double, tails: Bool = true,
                      pace: (Int) -> Double) {
-        draw(in: &context, size: size, balls: Array(0..<min(max(working, 0), balls.count)), time: time, pace: pace)
+        draw(in: &context, size: size, balls: Array(0..<min(max(working, 0), balls.count)), time: time, tails: tails, pace: pace)
     }
 
     /// The mark with the balls of these palette colours (each keeps its colour, its starting place and its pace,
     /// so a ball that leaves takes nothing from the others), ball colour `i` going at `pace(i)`.
     static func draw(in context: inout GraphicsContext, size: CGSize, balls palette: [Int], time: Double,
-                     pace: (Int) -> Double) {
+                     tails: Bool = true, pace: (Int) -> Double) {
         let w = size.width, h = size.height
         var track = Path()
         for i in 0...240 {
@@ -225,7 +226,7 @@ struct JuggleMark: View {
         for i in shown {
             let pace = pace(i)
             // A short fading tail, so the movement reads as a glide and not as steps.
-            for step in stride(from: 4, through: 1, by: -1) {
+            for step in stride(from: 4, through: 1, by: -1) where tails {
                 draw(i, at: position(of: i, at: time - Double(step) * 0.07, pace: pace),
                      scale: 1 - CGFloat(step) * 0.13, opacity: 0.16 - Double(step) * 0.03)
             }

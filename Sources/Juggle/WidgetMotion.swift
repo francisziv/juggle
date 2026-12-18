@@ -135,7 +135,8 @@ final class WidgetMotion: ObservableObject {
                 kept[i].fromAngle = target
                 kept[i].toAngle = target
             } else if kept[i].toAngle != target {
-                kept[i].fromAngle = angle(of: kept[i], at: t)
+                // (With Reduce Motion nothing moves: it takes its new place at once.)
+                kept[i].fromAngle = reduceMotion ? target : angle(of: kept[i], at: t)
                 kept[i].toAngle = target
                 kept[i].slideStart = t
             }
@@ -182,19 +183,24 @@ final class WidgetMotion: ObservableObject {
             look.glow = shown
         case let .fall(from, r0):
             let elapsed = t - ball.since
+            // Where it is `s` of the way down (held at its slot once there).
+            func at(_ s: Double) -> BallLook.Blob {
+                let s = Ease.clamp(s)
+                return BallLook.Blob(centre: CGPoint(x: from.x + (slot.x - from.x) * CGFloat(s),
+                                                     y: from.y + (slot.y - from.y) * CGFloat(Ease.fall(s))),
+                                     r: r0 + (r - r0) * CGFloat(s))
+            }
+            // The tail, as the juggling balls': it follows the ball down and, once it has landed, runs into its slot
+            // under it rather than vanishing in the frame it lands.
+            if elapsed < BallTiming.fall + BallTiming.tailDrain {
+                look.trail = (1...4).map { at((elapsed - Double($0) * BallTiming.tailStep) / BallTiming.fall) }
+            }
             if elapsed < BallTiming.fall {
-                func at(_ s: Double) -> BallLook.Blob {
-                    let s = Ease.clamp(s)
-                    return BallLook.Blob(centre: CGPoint(x: from.x + (slot.x - from.x) * CGFloat(s),
-                                                         y: from.y + (slot.y - from.y) * CGFloat(Ease.fall(s))),
-                                         r: r0 + (r - r0) * CGFloat(s))
-                }
                 let now = at(elapsed / BallTiming.fall)
                 look.centre = now.centre
                 look.r = now.r
                 look.violet = 0
                 look.glow = 0
-                look.trail = (1...4).map { at((elapsed - Double($0) * BallTiming.tailStep) / BallTiming.fall) }
             } else {
                 // One soft bounce, then still; violet comes over its own colour from the landing.
                 let landed = elapsed - BallTiming.fall
@@ -254,9 +260,13 @@ final class WidgetMotion: ObservableObject {
         return .fall(from: RestingSlots.point(angle: 270), radius: RestingSlots.ball / 2)
     }
 
-    /// Each active session keeps its colour; a new one gets the first colour no other active session has. Colours
-    /// stay distinct among the balls on the knot (up to 8): a resting ball is violet, so a working session may take
-    /// its colour, and if the two ever juggle together the later one gets another.
+    /// The order new sessions take the colours in: violet last, so a juggling ball is violet only when eight juggle
+    /// (violet means "needs you" on the widget: a resting ball is violet). The logo's own order is unchanged.
+    static let colourOrder = [0, 1, 3, 4, 5, 6, 7, 2]
+
+    /// Each active session keeps its colour; a new one gets the first colour (in `colourOrder`) no other active
+    /// session has. Colours stay distinct among the balls on the knot (up to 8): a resting ball is violet, so a
+    /// working session may take its colour, and if the two ever juggle together the later one gets another.
     private func assignColours(working: [String], waiting: [String]) {
         let ids = Set(working + waiting)
         palette = palette.filter { ids.contains($0.key) }
@@ -265,7 +275,7 @@ final class WidgetMotion: ObservableObject {
             if let colour = palette[id], !taken.contains(colour) { taken.insert(colour) } else { palette[id] = nil }
         }
         let resting = Set(waiting.compactMap { palette[$0] })
-        let all = 0..<JuggleMark.colours
+        let all = Self.colourOrder
         for id in working where palette[id] == nil {
             let colour = all.first { !taken.contains($0) && !resting.contains($0) }
                 ?? all.first { !taken.contains($0) } ?? taken.count % JuggleMark.colours
@@ -311,7 +321,8 @@ final class WidgetMotion: ObservableObject {
             switch ball.arrival {
             case .still: break
             case .fadeIn: end = max(end, ball.since + BallTiming.fade)
-            case .fall: end = max(end, ball.since + BallTiming.fall + max(BallTiming.bounce, BallTiming.tint))
+            case .fall:
+                end = max(end, ball.since + BallTiming.fall + max(BallTiming.bounce, BallTiming.tint, BallTiming.tailDrain))
             }
             if ball.fromAngle != ball.toAngle { end = max(end, ball.slideStart + BallTiming.slide) }
         }

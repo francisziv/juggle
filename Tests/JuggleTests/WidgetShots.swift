@@ -37,12 +37,16 @@ final class WidgetShots: XCTestCase {
         return ShotWidget(frame: motion.frame(at: 0, markTime: 2.0), markTime: 2.0, unseen: unseen)
     }
 
-    /// Four working; the mint one (colour 3) comes to need you at knot time 6.45, as in the mockups.
+    /// Four working; the mint one (colour 3: the third session, as violet comes last) comes to need you at knot
+    /// time 6.45, as in the mockups.
     private static func fall(after seconds: Double) -> ShotWidget {
         let start = wall(6.45)
         let motion = WidgetMotion()
         motion.update(working(4), now: start - 10, reduceMotion: false)
-        motion.update(working(3) + [BallSession(id: "w3", status: .waiting, since: start)], now: start, reduceMotion: false)
+        XCTAssertEqual(motion.palette["w2"], 3)
+        var sessions = working(4)
+        sessions[2] = BallSession(id: "w2", status: .waiting, since: start)
+        motion.update(sessions, now: start, reduceMotion: false)
         let t = start + seconds
         let markTime = WidgetMotion.markTime(t, reduceMotion: false)
         return ShotWidget(frame: motion.frame(at: t, markTime: markTime), markTime: markTime)
@@ -111,7 +115,7 @@ final class WidgetShots: XCTestCase {
             let before = t < 5 ? WidgetMotion() : motion
             if t < 5 { before.update(Self.working(3), now: 0, reduceMotion: true) }
             let markTime = WidgetMotion.markTime(t, reduceMotion: true)
-            return ShotWidget(frame: before.frame(at: t, markTime: markTime), markTime: markTime)
+            return ShotWidget(frame: before.frame(at: t, markTime: markTime), markTime: markTime, tails: false)
         }
         try save(Sheet { HStack(spacing: 12) { ForEach(frames.indices, id: \.self) { frames[$0].scaled(4) } } }, "widget-reduce-motion.png")
     }
@@ -184,6 +188,8 @@ private struct ShotWidget: View {
     let frame: WidgetFrame
     let markTime: Double
     var unseen = 0
+    /// The juggling balls' tails (none with Reduce Motion).
+    var tails = true
     var scale: CGFloat = 1
 
     func scaled(_ scale: CGFloat) -> ShotWidget {
@@ -197,7 +203,7 @@ private struct ShotWidget: View {
         ZStack {
             Circle().fill(Theme.glassDim)
             Circle().fill(Theme.glassSheen)
-            WidgetFace.face(frame, markTime: markTime)
+            WidgetFace.face(frame, markTime: markTime, tails: tails)
         }
         .frame(width: d, height: d)
         .overlay(alignment: .topTrailing) {

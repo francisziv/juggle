@@ -18,15 +18,41 @@ extension Metrics {
 /// How a live text is fitted into its line. SwiftUI's own truncation puts its "…" anywhere (after a "*" or
 /// a "-", against the "?"), so the view measures with the line's fonts and cuts the text itself: back to
 /// the last letter or digit, then "…", then the ask's "?"; a file name in the middle, so its extension stays.
+///
+/// A line is measured whole, as one string with a run per part in that part's weight. SwiftUI lays each part
+/// out a touch wider than AppKit measures it (about a point a part, `LiveLineLayoutTests` checks it against
+/// SwiftUI itself); scaling the whole line for that over-counts a long line by more than a word.
 enum LiveFit {
     static let size: CGFloat = 11
 
-    /// The width SwiftUI gives `s` at 11 pt (it sets small text a touch wider than AppKit measures it).
-    static func width(_ s: String, weight: NSFont.Weight) -> CGFloat {
-        guard !s.isEmpty else { return 0 }
-        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-        return ceil(NSAttributedString(string: s, attributes: [.font: font]).size().width * 1.03) + 1
+    /// A part of a line: its words and their weight.
+    struct Run {
+        let text: String
+        let weight: NSFont.Weight
+        init(_ text: String, _ weight: NSFont.Weight) {
+            self.text = text
+            self.weight = weight
+        }
     }
+
+    /// What SwiftUI adds to each part over AppKit's measure.
+    private static let perPart: CGFloat = 1.5
+
+    /// The width SwiftUI gives these parts set one after the other at 11 pt.
+    static func width(_ runs: [Run]) -> CGFloat {
+        let line = NSMutableAttributedString()
+        var parts = 0
+        for run in runs where !run.text.isEmpty {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: run.weight)
+            line.append(NSAttributedString(string: run.text, attributes: [.font: font]))
+            parts += 1
+        }
+        guard parts > 0 else { return 0 }
+        return ceil(line.size().width + perPart * CGFloat(parts))
+    }
+
+    /// The width SwiftUI gives `s` at 11 pt in one weight.
+    static func width(_ s: String, weight: NSFont.Weight) -> CGFloat { width([Run(s, weight)]) }
 
     static func leadWeight(_ live: LiveText) -> NSFont.Weight { live.kind == .activity ? .medium : .semibold }
     static func objectWeight(_ live: LiveText) -> NSFont.Weight { live.kind == .activity ? .regular : .medium }
@@ -36,29 +62,33 @@ enum LiveFit {
         (live.cut ? (LiveText.endOfCut(live.object[...]) ?? "") : live.object) + live.suffix
     }
 
+    /// The live text's parts as drawn with `object` (nil: in full), then `rest` in the regular weight (the
+    /// " · 2m · api" after it on a row).
+    static func runs(_ live: LiveText, object: String? = nil, rest: String = "") -> [Run] {
+        let shown = object ?? fullObject(live)
+        let gap = live.lead.isEmpty || shown.isEmpty ? "" : " "
+        return [Run(live.lead, leadWeight(live)), Run(gap + shown, objectWeight(live)), Run(rest, .regular)]
+    }
+
     static func leadWidth(_ live: LiveText) -> CGFloat {
         live.lead.isEmpty ? 0 : width(live.lead, weight: leadWeight(live))
     }
 
     /// The whole live text's width, uncut.
-    static func width(_ live: LiveText) -> CGFloat {
-        let gap = live.lead.isEmpty || live.object.isEmpty ? "" : " "
-        return leadWidth(live) + width(gap + fullObject(live), weight: objectWeight(live))
-    }
+    static func width(_ live: LiveText) -> CGFloat { width(runs(live)) }
 
-    /// The object (with its "…" and suffix) cut to fit `room` beside the lead; nil when not one letter of it fits.
-    static func object(_ live: LiveText, fitting room: CGFloat) -> String? {
+    /// The object (with its "…" and suffix) cut so the line (lead, object, then `rest`) fits `room`; nil when not
+    /// one letter of it fits.
+    static func object(_ live: LiveText, fitting room: CGFloat, rest: String = "") -> String? {
         let full = fullObject(live)
-        if width(live) <= room { return full }
-        let gap = live.lead.isEmpty ? "" : " "
-        let left = room - leadWidth(live)
-        let weight = objectWeight(live)
+        func fits(_ object: String) -> Bool { width(runs(live, object: object, rest: rest)) <= room }
+        if fits(full) { return full }
         if live.middle {
             let chars = Array(live.object)
             var head = Array(chars.prefix(chars.count / 2)), tail = Array(chars.suffix(chars.count - chars.count / 2))
             while !head.isEmpty, tail.count > 1 {
                 let s = String(head) + "…" + String(tail) + live.suffix
-                if width(gap + s, weight: weight) <= left { return s }
+                if fits(s) { return s }
                 // (The end holds the extension: it gives up its letters last.)
                 if head.count >= tail.count || tail.count <= 8 { head.removeLast() } else { tail.removeFirst() }
             }
@@ -67,8 +97,7 @@ enum LiveFit {
         let object = Array(live.object)
         var n = object.count
         while n > 0 {
-            if let end = LiveText.endOfCut(String(object.prefix(n))[...]),
-               width(gap + end + live.suffix, weight: weight) <= left { return end + live.suffix }
+            if let end = LiveText.endOfCut(String(object.prefix(n))[...]), fits(end + live.suffix) { return end + live.suffix }
             n -= 1
         }
         return nil
@@ -80,8 +109,8 @@ enum LiveFit {
     /// Whether the card's line (title · ask, `width` wide) shows the whole ask: the title keeps at least
     /// `titleFloor`, or all it needs when it is shorter.
     static func keepsWholeAsk(title: String, live: LiveText, width: CGFloat = Metrics.cardText) -> Bool {
-        let dot = self.width(" · ", weight: .regular)
-        return width - dot - self.width(live) >= min(self.width(title, weight: .regular), titleFloor)
+        let ask = self.width([Run(" · ", .regular)] + runs(live))
+        return width - ask >= min(self.width(title, weight: .regular), titleFloor)
     }
 }
 
@@ -124,21 +153,36 @@ struct LiveSecondLine: View {
     var origin: String?
     var width: CGFloat
 
+    /// How the line is fitted: the object to show (nil: in full), or only the gist, and what follows it.
+    struct Layout: Equatable {
+        var object: String?
+        var gistOnly = false
+        var rest: String
+    }
+
+    /// The line fitted to `width`, given what may follow the live text, most first (the last is the least it
+    /// keeps: the time).
+    static func layout(_ live: LiveText, rests: [String], width: CGFloat) -> Layout {
+        if let fits = rests.first(where: { LiveFit.width(LiveFit.runs(live, rest: $0)) <= width }) {
+            return Layout(object: nil, rest: fits)
+        }
+        let tail = rests.last ?? ""
+        if let object = LiveFit.object(live, fitting: width, rest: tail) { return Layout(object: object, rest: tail) }
+        return Layout(object: nil, gistOnly: true, rest: tail)
+    }
+
     var body: some View {
-        let options = [rest(origin: true, project: true), rest(origin: true, project: false), rest(origin: false, project: false)]
-        let whole = LiveFit.width(live)
-        Group {
-            if let fits = options.first(where: { whole + LiveFit.width($0, weight: .regular) <= width }) {
-                line(LiveTextView(live: live), fits)
-            } else {
-                let tail = options[2]
-                let room = width - LiveFit.width(tail, weight: .regular)
-                if let object = LiveFit.object(live, fitting: room) {
-                    line(LiveTextView(live: live, object: object), tail)
-                } else {
-                    line(LiveTextView(live: live, gistOnly: true), tail)
-                }
+        let fitted = Self.layout(live, rests: [rest(origin: true, project: true), rest(origin: true, project: false),
+                                               rest(origin: false, project: false)], width: width)
+        // The whole line changes as one, by a short crossfade (none with Reduce Motion): the old line fades out
+        // where it is and the new one fades in over it, so nothing slides and nothing moves after the fade.
+        ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                LiveTextView(live: live, object: fitted.object, gistOnly: fitted.gistOnly)
+                Text(fitted.rest).foregroundColor(Ink.quiet.colour).lineLimit(1).fixedSize()
             }
+            .id(live)
+            .transition(PanelController.reduceMotion ? .identity : .opacity.animation(.easeInOut(duration: 0.18)))
         }
         .font(.system(size: LiveFit.size))
         .monospacedDigit()
@@ -149,18 +193,6 @@ struct LiveSecondLine: View {
         if showOrigin, let origin, !origin.isEmpty { parts.append(origin) }
         if project, !session.project.isEmpty { parts.append(session.project) }
         return " · " + parts.joined(separator: " · ")
-    }
-
-    private func line(_ text: LiveTextView, _ rest: String) -> some View {
-        HStack(spacing: 0) {
-            // Only the live text changes, by a short crossfade (none with Reduce Motion); nothing slides.
-            ZStack(alignment: .leading) {
-                text
-                    .id(live)
-                    .transition(PanelController.reduceMotion ? .identity : .opacity.animation(.easeInOut(duration: 0.18)))
-            }
-            Text(rest).foregroundColor(Ink.quiet.colour).lineLimit(1).fixedSize()
-        }
     }
 }
 

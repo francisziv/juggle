@@ -36,6 +36,18 @@ struct SessionRow: View, Equatable {
     private static let buttons: CGFloat = 48 + buttonGap + overhang
     /// What the return glyph covers of the text's width (it stands where the pin does).
     private static let returnGlyph: CGFloat = 24
+    /// A pinned row's pin mark at rest, and the fade before whatever covers the text.
+    private static let pinMark: CGFloat = 14
+    private static let fade: CGFloat = 16
+
+    /// The width a row's live line is fitted to: its text column, less what the keyboard's return glyph and its
+    /// fade cover on the selected row, so the time at the line's end stays in sight (spec §1.3). (Not for the
+    /// mouse's buttons: nothing reflows under the pointer.)
+    static func textWidth(pinned: Bool, returnMark: Bool) -> CGFloat {
+        let base = pinned ? Metrics.pinnedRowText : Metrics.rowText
+        guard returnMark else { return base }
+        return base - max(returnGlyph - (pinned ? pinMark : 0), 0) - fade
+    }
 
     /// A row is drawn again only when what it shows changed (the list around it changes often: a
     /// working session reports many times a minute). The actions only ever act on `session`.
@@ -46,7 +58,7 @@ struct SessionRow: View, Equatable {
 
     var body: some View {
         let showButtons = hovering && armed
-        let restMark: CGFloat = session.pinned ? 14 : 0
+        let restMark: CGFloat = session.pinned ? Self.pinMark : 0
         // The return glyph of the selected row: in the pin's place, until the mouse brings the buttons.
         let returnMark = selected && !showButtons
         let cover: CGFloat = showButtons ? Self.buttons - restMark : returnMark ? max(Self.returnGlyph - restMark, 0) : 0
@@ -62,7 +74,7 @@ struct SessionRow: View, Equatable {
                     .modifier(UnseenMark(shown: session.marked))
                 // Under no group header, the row's own line says where the session lives.
                 SessionText(session: session, origin: loose ? session.originLabel : nil,
-                            width: session.pinned ? Metrics.pinnedRowText : Metrics.rowText)
+                            width: Self.textWidth(pinned: session.pinned, returnMark: returnMark))
                     .help(loose ? session.groupLabel : "")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .besideIcons()
@@ -72,7 +84,7 @@ struct SessionRow: View, Equatable {
                         HStack(spacing: 0) {
                             Color.black
                             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: cover > 0 ? 16 : 0)
+                                .frame(width: cover > 0 ? Self.fade : 0)
                             Color.clear.frame(width: cover)
                         }
                     }

@@ -63,13 +63,39 @@ final class WidgetMotionTests: XCTestCase {
         XCTAssertEqual(motion.angle(of: c, at: 11), 75, accuracy: 0.01)
     }
 
+    func testWithReduceMotionTheOthersTakeTheirNewPlacesAtOnce() {
+        let motion = widget([s("a", .waiting, since: 1)], reduceMotion: true)
+        motion.update([s("a", .waiting, since: 1), s("b", .waiting, since: 2)], now: 10, reduceMotion: true)
+        guard let a = motion.resting.first else { return XCTFail("nothing resting") }
+        XCTAssertEqual(a.toAngle, 105)
+        XCTAssertEqual(motion.angle(of: a, at: 10), 105, accuracy: 0.001)
+        XCTAssertEqual(motion.frame(at: 10, markTime: 0).balls[0].centre, RestingSlots.slot(0, of: 2))
+        // And one leaving: the other is at its new place in the same moment.
+        motion.update([s("b", .waiting, since: 2)], now: 20, reduceMotion: true)
+        guard let b = motion.resting.first else { return XCTFail("nothing resting") }
+        XCTAssertEqual(motion.angle(of: b, at: 20), 90, accuracy: 0.001)
+    }
+
     func testEachSessionKeepsItsColour() {
         let motion = widget([s("a", .thinking), s("b", .thinking), s("c", .thinking)])
-        XCTAssertEqual(motion.palette, ["a": 0, "b": 1, "c": 2])
+        XCTAssertEqual(motion.palette, ["a": 0, "b": 1, "c": 3])
         // b stops: a and c keep theirs, and the next new one takes the first colour free.
         motion.update([s("a", .thinking), s("c", .thinking), s("d", .thinking)], now: 5, reduceMotion: false)
-        XCTAssertEqual(motion.palette, ["a": 0, "c": 2, "d": 1])
-        XCTAssertEqual(motion.frame(at: 5, markTime: 0).juggling, [0, 2, 1])
+        XCTAssertEqual(motion.palette, ["a": 0, "c": 3, "d": 1])
+        XCTAssertEqual(motion.frame(at: 5, markTime: 0).juggling, [0, 3, 1])
+    }
+
+    /// Violet means "needs you" on the widget: a juggling ball takes it only when eight juggle.
+    func testNoJugglingBallIsVioletUnlessEightJuggle() {
+        let violet = 2
+        for working in 0...7 {
+            for waiting in 0...5 {
+                let motion = widget((0..<working).map { s("w\($0)", .thinking) } + (0..<waiting).map { s("n\($0)", .waiting, since: Double($0)) })
+                XCTAssertFalse(motion.frame(at: 1, markTime: 0).juggling.contains(violet), "\(working) working, \(waiting) waiting")
+            }
+        }
+        let eight = widget((0..<8).map { s("w\($0)", .thinking) })
+        XCTAssertTrue(eight.frame(at: 1, markTime: 0).juggling.contains(violet))
     }
 
     func testEightBallsOnTheKnotNeverShareAColour() {
@@ -112,6 +138,13 @@ final class WidgetMotionTests: XCTestCase {
         XCTAssertEqual(heights.max() ?? 0, 2.5, accuracy: 0.01)
         XCTAssertEqual(heights.last ?? 1, 0, accuracy: 0.001)
         XCTAssertEqual(motion.frame(at: 10.55 + 0.15, markTime: 0).balls[0].violet, 0.5, accuracy: 0.01)
+        // Its tail doesn't vanish as it lands: it runs into the slot under it, and is gone once there.
+        let landing = motion.frame(at: 10.7, markTime: 0).balls[0]
+        XCTAssertEqual(landing.trail.count, 4)
+        XCTAssertEqual(landing.trail[0].centre, RestingSlots.slot(0, of: 1))
+        XCTAssertLessThan(landing.trail[3].centre.y, RestingSlots.slot(0, of: 1).y)
+        XCTAssertTrue(motion.frame(at: 10.55 + BallTiming.tailDrain + 0.01, markTime: 0).balls[0].trail.isEmpty)
+        XCTAssertGreaterThanOrEqual(motion.settles(after: 10.6) ?? 0, 10.55 + BallTiming.tailDrain)
         let still = motion.frame(at: 12, markTime: 0).balls[0]
         XCTAssertEqual(still.centre, RestingSlots.slot(0, of: 1))
         XCTAssertEqual(still.violet, 1)
@@ -177,6 +210,9 @@ final class WidgetMotionTests: XCTestCase {
         XCTAssertEqual(motion.ring.violetFrom, 1.55)
         XCTAssertEqual(motion.frame(at: 1.4, markTime: 0).violetRing, 0)
         XCTAssertEqual(motion.frame(at: 1.4, markTime: 0).gradientRing, 0.42)
+        // It turns violet over the same 0.3 s as the ball.
+        XCTAssertEqual(motion.ring.opacities(at: 1.55 + 0.15).gradient, 0.21, accuracy: 0.001)
+        XCTAssertEqual(motion.ring.opacities(at: 1.55 + 0.3).gradient, 0, accuracy: 0.001)
         // Halfway through each breath it is at 0.45; after two, steady.
         XCTAssertEqual(motion.ring.opacities(at: 1.55 + 0.6).violet, 0.45, accuracy: 0.001)
         XCTAssertEqual(motion.ring.opacities(at: 1.55 + 1.8).violet, 0.45, accuracy: 0.001)
@@ -209,7 +245,10 @@ final class WidgetMotionTests: XCTestCase {
     func testGravityStartsSlowAndEndsFast() {
         XCTAssertEqual(Ease.fall(0), 0, accuracy: 0.0001)
         XCTAssertEqual(Ease.fall(1), 1, accuracy: 0.0001)
-        XCTAssertLessThan(Ease.fall(0.5), 0.3)
+        // True gravity: the height fallen grows with the square of the time.
+        XCTAssertEqual(Ease.fall(0.5), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(Ease.fall(0.8), 0.64, accuracy: 0.0001)
+        XCTAssertEqual(Ease.fall(2), 1)
         XCTAssertEqual(Ease.spring(0), 0)
         XCTAssertEqual(Ease.spring(1), 1, accuracy: 0.001)
     }

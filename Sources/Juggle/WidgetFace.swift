@@ -14,12 +14,12 @@ struct WidgetFace: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in
             let t = paused ? Date().timeIntervalSinceReferenceDate : timeline.date.timeIntervalSinceReferenceDate
             let markTime = WidgetMotion.markTime(t, reduceMotion: reduceMotion)
-            Self.face(motion.frame(at: t, markTime: markTime), markTime: markTime)
+            Self.face(motion.frame(at: t, markTime: markTime), markTime: markTime, tails: !reduceMotion)
         }
     }
 
     /// The disc's content for one frame (also how the README's pictures draw it).
-    static func face(_ frame: WidgetFrame, markTime: Double) -> some View {
+    static func face(_ frame: WidgetFrame, markTime: Double, tails: Bool = true) -> some View {
         let ring = RestingSlots.ring
         return ZStack {
             // The ring carries the mark's two colours the other way round (orange on the left, where the path is
@@ -29,18 +29,19 @@ struct WidgetFace: View {
                               lineWidth: ring)
                 .opacity(frame.gradientRing)
             Circle().strokeBorder(Theme.violet, lineWidth: ring).opacity(frame.violetRing)
-            Canvas { context, _ in draw(frame, in: &context, markTime: markTime) }
+            Canvas { context, _ in draw(frame, in: &context, markTime: markTime, tails: tails) }
         }
         .frame(width: RestingSlots.disc, height: RestingSlots.disc)
     }
 
     /// The mark and every ball, in the disc's points.
-    static func draw(_ frame: WidgetFrame, in context: inout GraphicsContext, markTime: Double) {
+    /// `tails`: the juggling balls' motion tails (none with Reduce Motion, where they stand still).
+    static func draw(_ frame: WidgetFrame, in context: inout GraphicsContext, markTime: Double, tails: Bool = true) {
         let inset = (RestingSlots.disc - RestingSlots.mark) / 2
         var mark = context
         mark.translateBy(x: inset, y: inset)
         JuggleMark.draw(in: &mark, size: CGSize(width: RestingSlots.mark, height: RestingSlots.mark),
-                        balls: frame.juggling, time: markTime) { JuggleMark.pace($0) }
+                        balls: frame.juggling, time: markTime, tails: tails) { JuggleMark.pace($0) }
         for ball in frame.balls { draw(ball, in: &context) }
     }
 
