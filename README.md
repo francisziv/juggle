@@ -32,7 +32,7 @@ Keep it as a slim strip at the edge of your screen, or as a round button you put
 You start Claude Code in a terminal, hand Codex another task, leave a claude.ai tab thinking and a ChatGPT chat answering, and an hour later you are clicking through windows looking for the one that has been waiting on you. Juggle keeps all of them in one place:
 
 - **One list for Claude, ChatGPT and Codex.** Claude Code in terminals and editors (iTerm, Terminal, Warp, Ghostty, Cursor, VS Code), every copy of the Claude desktop app, claude.ai in Chrome, the ChatGPT desktop app, and Codex, from the app or the `codex` command. Each session says where it lives and under which account, so work and personal sit side by side without mixing.
-- **It tells you when one needs you.** A violet question mark the moment Claude asks for approval or a choice, and a short notice beside the strip if the list is closed. ChatGPT and Codex sessions show when they are working and when they are done.
+- **It tells you when one needs you, and what it is asking.** A violet question mark the moment Claude or Codex asks for approval or a choice, with the ask itself on the row (`Allow Bash: npm test?`), and a short notice beside the strip if the list is closed. A working Claude Code or Codex session says what it is doing (`Editing RateLimiter.swift`, `Running cargo test`). ChatGPT chats show when they are working and when they are done.
 - **Only what is open.** A Claude Code session is listed while it runs, a claude.ai chat while a tab shows it, and the Claude or ChatGPT app's chats of the last day while that app runs and still has them. Close, archive or delete it and it goes.
 - **One click goes back.** To its tab in iTerm or Terminal, its editor, its Claude app window (in the copy signed in to the right account), its claude.ai tab, or the chat or Codex session in the ChatGPT app. A terminal session you closed is continued with `claude --resume`.
 - **Two ways to keep it, both out of the way.** A strip one icon wide at either edge of the screen, where hovering slides the list out with every icon kept in its row. Or a round widget you drag anywhere, juggling one ball for each session at work, with a count of what changed since you looked; hover it and the list opens beside it.
@@ -53,12 +53,12 @@ Needs macOS 13 or later, the Xcode command line tools (`xcode-select --install`)
 ```bash
 git clone https://github.com/juggle-team/juggle ~/juggle
 cd ~/juggle
-bash install.sh                 # builds the app, adds the Claude Code hooks, starts the widget
+bash install.sh                 # builds the app, adds the Claude Code (and Codex) hooks, starts the widget
 bash scripts/setup-chrome.sh    # optional: claude.ai in Chrome
 bash install.sh --watch-desktop # optional: the Claude desktop app
 ```
 
-For the Claude desktop app, System Settings opens on Privacy & Security › Accessibility: **turn on the switch next to Juggle**. Nothing from the desktop app shows up until you do. ChatGPT and Codex need no setup.
+For the Claude desktop app, System Settings opens on Privacy & Security › Accessibility: **turn on the switch next to Juggle**. Nothing from the desktop app shows up until you do. ChatGPT and Codex are listed with no setup; for Juggle to see when Codex waits for your approval, approve its hook once inside Codex: type `/hooks` (Codex asks for this for any hook added from outside it).
 
 ## A look around
 
@@ -73,15 +73,15 @@ Pick one under **Show As** in the menu bar icon's menu.
 
 ### It tells you when something changes
 
-<img src="docs/images/notice.jpg" alt="Beside the closed strip, a notice reads: Migrate billing to Stripe webhooks, Needs you">
+<img src="docs/images/notice.jpg" alt="Beside the closed strip, a notice reads: Migrate billing to Stripe webhooks, and under it: Allow Bash: npm test?">
 
-When a session finishes, hits an error or needs you while the list is closed, a short notice says so. Click it to go there.
+When a session finishes, hits an error or needs you while the list is closed, a short notice says so, with what it asks. Click it to go there.
 
 ### Every session's state at a glance
 
 <img src="docs/images/statuses.png" alt="The six status symbols: Needs you, Working, ChatGPT or Codex working, Done but not seen yet, Done, Hit an error">
 
-**Needs you** means Claude is waiting for your approval or a choice.
+**Needs you** means Claude or Codex is waiting for your approval or a choice. Where its hooks say so, the row's second line names it (`Allow Bash: npm test?`, `Allow command: cargo test?`, or the question itself), and a working session's says what it does (`Editing RateLimiter.swift`).
 
 ### And more
 
@@ -96,12 +96,12 @@ All of it is in the [guide](docs/GUIDE.md).
 
 | Where it runs | How Juggle knows | Setup |
 | --- | --- | --- |
-| Claude Code in a terminal, Cursor or VS Code | Claude Code hooks, and the session files Claude Code keeps on your Mac | Automatic |
+| Claude Code in a terminal, Cursor or VS Code (working / needs you / done, and what it asks or does) | Claude Code hooks, and the session files Claude Code keeps on your Mac | Automatic |
 | claude.ai in Chrome | A small Chrome extension | 3 clicks |
 | Claude desktop app: Code and Cowork sessions | The app's own records on your Mac | Automatic |
 | Claude desktop app: chats, and live status of what's open (including cloud) | macOS Accessibility (beta) | 1 switch |
 | ChatGPT desktop app: chats of the last 24 hours while it runs (working / done) | The app's own records on your Mac (`~/.codex` and its log) | Automatic |
-| Codex, from the app or the `codex` command (working / done) | The session files Codex keeps on your Mac (`~/.codex/sessions`) | Automatic |
+| Codex, from the app or the `codex` command (working / needs you / done, and what it is running) | The session files Codex keeps on your Mac (`~/.codex/sessions`), and a Codex hook for its approvals | Automatic; the hook is approved once in Codex (`/hooks`) |
 
 Several Claude Code config folders (`~/.claude`, `~/.claude-<name>`) and several copies of the desktop app are all found from what is running, whatever their folders are called. Sessions appear as soon as Juggle starts, with no message needed first; the [guide](docs/GUIDE.md#the-order-and-the-labels) says how the list is ordered and labelled.
 
@@ -117,7 +117,9 @@ Everything stays on your Mac. The app makes no network connections of its own, o
 - To find the folders Claude keeps its profiles in, whatever they are called, Juggle looks once a minute at the command line of running `claude` processes and copies of the Claude app (the `--user-data-dir` they were started with, and `CLAUDE_CONFIG_DIR`). It keeps the folders it found in `~/Library/Application Support/Juggle/profiles.json`, and nothing else from those processes.
 - The Chrome extension reads the status of the chat open in each claude.ai tab, and asks claude.ai (as the page itself does) for your account's email and the titles and times of your recent chats. It tells Juggle which chats and Code sessions your claude.ai tabs show, the moment a tab opens, closes or moves on. For Claude Code sessions on the web (claude.ai/code) it asks claude.ai every half minute for their state (working, needs you, done, hit an error), the way the Code page fills its sidebar; a session is listed while a tab or a desktop app window shows it. These addresses aren't a documented API; if one stops working, only open tabs are listed.
 - With desktop watching on, the app reads the Claude app's window (button names, titles, addresses) to tell its status. While a session in VS Code or Cursor is marked unseen, it also reads the title of that editor's front window, to tell when you have opened the session's tab.
-- For ChatGPT and Codex, Juggle reads, without changing anything, the app's list of chats (`~/.codex/sqlite`) for their titles and times, the files of Codex sessions (`~/.codex/sessions`) for whether a turn is running, and the app's log (`~/Library/Logs/com.openai.codex`) for which chats are being answered. These are the app's internal files: if an update changes them, ChatGPT rows stop appearing.
+- For ChatGPT and Codex, Juggle reads, without changing anything, the app's list of chats (`~/.codex/sqlite`) for their titles and times, the files of Codex sessions (`~/.codex/sessions`) for whether a turn is running and which tool call it is making, and the app's log (`~/Library/Logs/com.openai.codex`) for which chats are being answered. These are the app's internal files: if an update changes them, ChatGPT rows stop appearing.
+- What a session asks or does (the row's second line) comes from the hooks: the tool's name and its main argument only, the command (without quoted text, settings, passwords, tokens or key-like strings, and with a web address cut to its host), the file's name, or the host. Never a file's content, an edit, a prompt, a search, a plan or what a tool returned. It is kept in memory only: never saved, searched or logged, and gone when Juggle quits.
+- Install adds one hook to Codex's `~/.codex/hooks.json` (when Codex is installed): Codex runs it when it is about to ask for an approval, and it sends Juggle the session's id, the tool and its input, of which Juggle reads only what is said above. It never answers for you: it prints nothing. Codex runs it only once you have approved it in Codex (`/hooks`).
 
 </details>
 
