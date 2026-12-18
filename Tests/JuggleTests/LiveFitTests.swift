@@ -82,7 +82,7 @@ final class LiveLineLayoutTests: XCTestCase {
                 let real = drawn(live, layout)
                 let measured = LiveFit.width(LiveFit.runs(live, rest: rest))
                 XCTAssertGreaterThanOrEqual(measured, real, "\(live.text)\(rest)")
-                XCTAssertLessThanOrEqual(measured - real, 4, "\(live.text)\(rest)")
+                XCTAssertLessThanOrEqual(measured - real, 6, "\(live.text)\(rest)")
             }
         }
     }

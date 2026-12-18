@@ -63,6 +63,13 @@ final class SetupShots: XCTestCase {
              facts { $0.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)] }, true),
             ("A settings.json that isn't valid JSON: left alone, and said so",
              facts { $0.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .unreadable)] }, false),
+            ("Claude Code updated since: the newer events it knows are offered",
+             facts { $0.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .outdated)] }, false),
+            ("Codex installed since: its hook is offered (the tick is Claude Code's)",
+             facts { f in
+                 f.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)]
+                 f.hooks.codexMissing = true
+             }, false),
         ]
         try save(HookStates(states: hooks.map { ($0.0, SetupWording.hooksRow($0.1), $0.2) }), "checklist-hooks-states.png")
     }

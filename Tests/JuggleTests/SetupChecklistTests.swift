@@ -21,8 +21,8 @@ final class SetupChecklistTests: XCTestCase {
         var f = facts([(".claude", .added)])
         f.hooks.codexMissing = true
         var row = SetupWording.hooksRow(f)
-        XCTAssertEqual(row.state, .todo)
-        XCTAssertEqual(row.detail, "In ~/.claude")
+        XCTAssertEqual(row.state, .done, "the tick is Claude Code's alone")
+        XCTAssertEqual(row.detail, "Added to ~/.claude")
         XCTAssertEqual(row.ask, "Codex's hook isn't added yet")
         XCTAssertEqual(row.button, "Update")
 

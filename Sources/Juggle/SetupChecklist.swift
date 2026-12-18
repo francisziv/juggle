@@ -112,17 +112,16 @@ enum SetupWording {
             row.detail = "Adding to \(list(all.isEmpty ? ["~/.claude"] : all))…"
             return row
         }
-        if !all.isEmpty && added.count == all.count && hooks.codexMissing {
-            // (Codex came after the hooks were added, or an older Juggle added them.)
-            row.detail = "In \(list(added))"
-            row.ask = codexMissingAsk
-            row.button = "Update"
-            return row
-        }
         if !all.isEmpty && added.count == all.count {
             row.state = .done
             row.button = nil
-            if hooks.codexAwaitingApproval {
+            if hooks.codexMissing {
+                // The tick is Claude Code's alone (spec §4.3): Codex came after the hooks were added, or an older
+                // Juggle added them, and the row offers to add its hook too.
+                row.detail = added.count == 1 ? "Added to \(added[0])" : "Added to \(added.count) folders"
+                row.ask = codexMissingAsk
+                row.button = "Update"
+            } else if hooks.codexAwaitingApproval {
                 row.detail = added.count == 1 ? "Added to \(added[0])" : "Added to \(added.count) folders"
                 row.ask = codexAsk
             } else {
