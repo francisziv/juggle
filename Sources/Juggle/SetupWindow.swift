@@ -64,7 +64,14 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         window.isMovableByWindowBackground = true
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(Theme.panel)
+        // Glass where there is Liquid Glass, like the list it introduces (`SetupView` draws it; the window is
+        // see-through around it and macOS rounds its corners); the solid panel before.
+        if Theme.glassAvailable {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        } else {
+            window.backgroundColor = NSColor(Theme.panel)
+        }
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]

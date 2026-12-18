@@ -41,13 +41,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(HostedMenuItem.make(MenuHeader(store: store), height: MenuMetrics.header))
         menu.addItem(.separator())
 
-        add(to: menu, "Open List", #selector(openList), symbol: "list.bullet.rectangle", key: "j")
-            .keyEquivalentModifierMask = [.control, .option]
-        add(to: menu, "Next Session That Needs You", store.waitingCount > 0 ? #selector(nextNeedsYou) : nil,
-            symbol: "arrow.right.circle", key: "n")
-            .keyEquivalentModifierMask = [.control, .option]
-        add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget),
-            symbol: panel.widgetShown ? "eye.slash" : "eye")
+        for entry in MenuEntries.top(waiting: store.waitingCount, widgetShown: panel.widgetShown) { add(to: menu, entry) }
         menu.addItem(.separator())
 
         header(menu, "Show As")
@@ -66,11 +60,25 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop), symbol: "macwindow")
             .state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
-        add(to: menu, "Set Up Juggle…", #selector(openSetup), symbol: "checklist")
-        if Updates.shared != nil {
-            add(to: menu, "Check for Updates…", #selector(checkForUpdates), symbol: "arrow.triangle.2.circlepath")
+        for entry in MenuEntries.end(updates: Updates.shared != nil) { add(to: menu, entry) }
+    }
+
+    /// One of the items both menus share (`MenuEntries`).
+    private func add(to menu: NSMenu, _ entry: MenuEntry) {
+        let selector: Selector
+        switch entry.action {
+        case .openList: selector = #selector(openList)
+        case .nextNeedsYou: selector = #selector(nextNeedsYou)
+        case .toggleWidget: selector = #selector(toggleWidget)
+        case .setUp: selector = #selector(openSetup)
+        case .checkForUpdates: selector = #selector(checkForUpdates)
+        case .quit: selector = #selector(quit)
         }
-        add(to: menu, "Quit Juggle", #selector(quit), symbol: "power", key: "q")
+        let item = add(to: menu, entry.title, entry.enabled ? selector : nil, symbol: entry.symbol, key: entry.key)
+        switch entry.modifiers {
+        case .none, .command: break // (⌘ is a key equivalent's own)
+        case .controlOption: item.keyEquivalentModifierMask = [.control, .option]
+        }
     }
 
     /// A section's title (the system's own section header from macOS 14; before, a quiet label).

@@ -101,6 +101,8 @@ final class KeyboardShots: XCTestCase {
             try write(Scene(light: light, list: KeyList(groups: Self.filtered, selected: moved, query: "bill")),
                       "list-keyboard-filter-\(light ? "light" : "dark")-backdrop.png")
         }
+        // The keyboard's selection under the mouse: the plate and rim stay, × and the pin take ↩'s place.
+        try write(Scene(light: false, list: KeyList(groups: Self.mixed, selected: "b", pointer: "b")), "list-keyboard-mouse.png")
         // Not keyboard mode: exactly today's list.
         try write(Scene(light: false, list: KeyList(groups: Self.mixed, selected: nil, keyboard: false)), "list-mouse-only.png")
         // The same list with the mouse alone, as the live-line mockups show it, over both backdrops.
@@ -135,30 +137,39 @@ final class KeyboardShots: XCTestCase {
         return motion
     }
 
+    /// "Nothing needs you" where ⌃⌥N says it: beside the strip, level with its mark; beside the round button; and,
+    /// with the widget hidden, where it would be (dashed: not drawn).
     @MainActor func testNothingNeedsYou() throws {
+        let calm = Self.mixed.compactMap { group -> SessionGroup? in
+            let rest = group.sessions.filter { $0.status != .waiting }
+            return rest.isEmpty ? nil : SessionGroup(label: group.label, sessions: rest)
+        }
         let size = CGSize(width: 520, height: 200)
         let button = CGRect(x: size.width - 40 - Metrics.circle, y: size.height - 40 - Metrics.circle, width: Metrics.circle, height: Metrics.circle)
-        let view = ZStack(alignment: .topLeading) {
-            Backdrop(size: size, light: false)
-            // The round button as it stands with two working and nothing waiting, from one frame of its real face.
-            ZStack {
-                Circle().fill(Theme.glassDim)
-                Circle().fill(Theme.glassSheen)
-                WidgetFace.face(Self.calmFace.frame(at: 0, markTime: 2.0), markTime: 2.0)
+        func beside(hidden: Bool) -> some View {
+            ZStack(alignment: .topLeading) {
+                Backdrop(size: size, light: false)
+                if hidden {
+                    Circle().strokeBorder(Color.white.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .frame(width: button.width, height: button.height).offset(x: button.minX, y: button.minY)
+                } else {
+                    // The round button as it stands with two working and nothing waiting, from one frame of its real face.
+                    ZStack {
+                        Circle().fill(Theme.glassDim)
+                        Circle().fill(Theme.glassSheen)
+                        WidgetFace.face(Self.calmFace.frame(at: 0, markTime: 2.0), markTime: 2.0)
+                    }
+                    .frame(width: button.width, height: button.height).offset(x: button.minX, y: button.minY)
+                }
+                QuietOnGlass(text: "Nothing needs you")
+                    .alignmentGuide(.leading) { $0[.trailing] - (button.minX - Metrics.gap) }
+                    .alignmentGuide(.top) { $0[VerticalAlignment.center] - button.midY }
             }
-            .frame(width: button.width, height: button.height).offset(x: button.minX, y: button.minY)
-            // `QuietPill` on glass as `Surface` draws it (the renderer can't draw real glass).
-            QuietPill.label("Nothing needs you")
-                .background(Capsule().fill(Theme.glassSheen))
-                .background(Capsule().fill(Theme.glassDim))
-                .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)],
-                                                               startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 3)
-                .alignmentGuide(.leading) { $0[.trailing] - (button.minX - Metrics.gap) }
-                .alignmentGuide(.top) { $0[VerticalAlignment.center] - button.midY }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
-        try write(view, "notice-nothing-needs-you.png")
+        try write(beside(hidden: false), "notice-nothing-needs-you.png")
+        try write(StripScene(light: false, groups: calm, quiet: "Nothing needs you"), "notice-nothing-needs-you-strip.png")
+        try write(beside(hidden: true), "notice-nothing-needs-you-hidden.png")
     }
 
     // MARK: - Writing
@@ -180,6 +191,8 @@ private struct KeyList: View {
     let selected: String?
     var query = ""
     var keyboard = true
+    /// The row the mouse pointer is on, if any.
+    var pointer: String?
 
     var height: CGFloat {
         let rows = groups.reduce(0) { $0 + $1.sessions.count }
@@ -223,7 +236,7 @@ private struct KeyList: View {
                     VStack(spacing: Metrics.rowSpacing) {
                         ForEach(group.sessions) { s in
                             SessionRow(session: s, loose: !group.headed, keyboard: keyboard, selected: keyboard && s.id == selected,
-                                       action: {}, onPin: {}, onClose: {})
+                                       pointerShown: s.id == pointer, action: {}, onPin: {}, onClose: {})
                         }
                     }
                 }
@@ -323,6 +336,8 @@ private struct Backdrop: View {
 private struct StripScene: View {
     let light: Bool
     let groups: [SessionGroup]
+    /// "Nothing needs you" beside the strip, level with its mark (as `sayNothingNeedsYou` places it).
+    var quiet: String?
 
     private var height: CGFloat {
         let rows = groups.reduce(0) { $0 + $1.sessions.count }
@@ -380,6 +395,11 @@ private struct StripScene: View {
                     .alignmentGuide(.leading) { $0[.trailing] - (panel.minX - Metrics.gap) }
                     .alignmentGuide(.top) { $0[VerticalAlignment.center] - (panel.minY + middle) }
             }
+            if let quiet {
+                QuietOnGlass(text: quiet)
+                    .alignmentGuide(.leading) { $0[.trailing] - (panel.minX - Metrics.gap) }
+                    .alignmentGuide(.top) { $0[VerticalAlignment.center] - (panel.minY + Metrics.markSlot) }
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .clipped()
@@ -419,5 +439,19 @@ private struct StripScene: View {
         .padding(.bottom, Metrics.bottom)
         .frame(width: Metrics.listWidth, alignment: .leading)
         .environment(\.stripClosed, true)
+    }
+}
+
+/// `QuietPill` on glass as `Surface` draws it (the renderer can't draw real glass).
+private struct QuietOnGlass: View {
+    let text: String
+
+    var body: some View {
+        QuietPill.label(text)
+            .background(Capsule().fill(Theme.glassSheen))
+            .background(Capsule().fill(Theme.glassDim))
+            .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)],
+                                                           startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 3)
     }
 }

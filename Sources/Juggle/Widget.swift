@@ -99,16 +99,8 @@ struct WidgetMenu: View {
     var body: some View {
         // The same items, in the same words and order, as the menu bar icon's menu (a right-click menu
         // can hold only the system's own items: the modes are a picker here, not pictures).
-        Button { DispatchQueue.main.async { controller.toggleKeyboard() } } label: {
-            Label("Open List", systemImage: "list.bullet.rectangle")
-        }
-        .keyboardShortcut("j", modifiers: [.control, .option])
-        Button { DispatchQueue.main.async { controller.nextNeedsYou() } } label: {
-            Label("Next Session That Needs You", systemImage: "arrow.right.circle")
-        }
-        .keyboardShortcut("n", modifiers: [.control, .option])
-        .disabled(store.waitingCount == 0)
-        Button { controller.toggleVisibility() } label: { Label("Hide Widget", systemImage: "eye.slash") }
+        // (The widget is on screen: its own menu says "Hide Widget".)
+        ForEach(MenuEntries.top(waiting: store.waitingCount, widgetShown: true), id: \.title) { item($0) }
         Divider()
         Picker("Show As", selection: $controller.style) {
             Label("Side Strip", systemImage: "sidebar.right").tag(WidgetStyle.strip)
@@ -136,11 +128,43 @@ struct WidgetMenu: View {
             }
         }
         Divider()
-        Button { SetupWindow.shared?.show() } label: { Label("Set Up Juggle…", systemImage: "checklist") }
-        if let updates = Updates.shared {
-            Button { updates.checkForUpdates() } label: { Label("Check for Updates…", systemImage: "arrow.triangle.2.circlepath") }
+        ForEach(MenuEntries.end(updates: Updates.shared != nil), id: \.title) { item($0) }
+    }
+
+    /// One of the items both menus share (`MenuEntries`).
+    private func item(_ entry: MenuEntry) -> some View {
+        Button {
+            switch entry.action {
+            // (Once the menu has closed: the list takes the keyboard after it.)
+            case .openList: DispatchQueue.main.async { controller.toggleKeyboard() }
+            case .nextNeedsYou: DispatchQueue.main.async { controller.nextNeedsYou() }
+            case .toggleWidget: controller.toggleVisibility()
+            case .setUp: SetupWindow.shared?.show()
+            case .checkForUpdates: Updates.shared?.checkForUpdates()
+            case .quit: NSApp.terminate(nil)
+            }
+        } label: {
+            Label(entry.title, systemImage: entry.symbol)
         }
-        Button { NSApp.terminate(nil) } label: { Label("Quit Juggle", systemImage: "power") }
+        .modifier(MenuShortcut(entry: entry))
+        .disabled(!entry.enabled)
+    }
+}
+
+/// A shared menu item's shortcut, shown beside it in the right-click menu.
+private struct MenuShortcut: ViewModifier {
+    let entry: MenuEntry
+
+    func body(content: Content) -> some View {
+        if let key = entry.key.first {
+            switch entry.modifiers {
+            case .none: content.keyboardShortcut(KeyEquivalent(key), modifiers: [])
+            case .controlOption: content.keyboardShortcut(KeyEquivalent(key), modifiers: [.control, .option])
+            case .command: content.keyboardShortcut(KeyEquivalent(key), modifiers: .command)
+            }
+        } else {
+            content
+        }
     }
 }
 

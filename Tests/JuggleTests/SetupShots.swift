@@ -67,32 +67,72 @@ final class SetupShots: XCTestCase {
         try save(HookStates(states: hooks.map { ($0.0, SetupWording.hooksRow($0.1), $0.2) }), "checklist-hooks-states.png")
     }
 
-    /// The window on a dark (or light) desktop, its title bar sketched.
+    /// The window on a dark (or light) desktop, its title bar sketched. Where there is Liquid Glass the window is
+    /// glass: what is behind it shows through, blurred, under Juggle's night veil (simulated as the README's
+    /// pictures do: real glass can't be drawn off screen). Before, it is the solid panel.
     private struct Scene: View {
         let rows: [SetupRow]
         var lightMac = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-            SetupView(rows: rows)
-                .overlay(alignment: .topLeading) {
-                    HStack(spacing: 8) {
-                        Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
-                        Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
-                        Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
+            let size = CGSize(width: SetupView.width + 160, height: 529)
+            ZStack(alignment: .topLeading) {
+                Desktop(light: lightMac).frame(width: size.width, height: size.height)
+                SetupView(rows: rows, glass: false)
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 8) {
+                            Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
+                            Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
+                            Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
+                        }
+                        .padding(14)
                     }
-                    .padding(14)
-                }
-                .background(Theme.panel)
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-                .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 12)
-                .padding(.horizontal, 80).padding(.top, 44).padding(.bottom, 52)
-                .background(
-                    LinearGradient(colors: lightMac ? [Color(hex: 0xE4DDF5), Color(hex: 0xF4F2F8), Color(hex: 0xEDE3E6)]
-                                       : [Color(hex: 0x2A1F4A), Color(hex: 0x15111F), Color(hex: 0x2B1A22)],
-                                   startPoint: .topTrailing, endPoint: .bottomLeading)
-                )
+                    .background {
+                        if Theme.glassAvailable {
+                            // The desktop behind the window, blurred, under Juggle's night veil.
+                            ZStack(alignment: .topLeading) {
+                                Desktop(light: lightMac).frame(width: size.width, height: size.height)
+                                    .offset(x: -80, y: -44).blur(radius: 26)
+                                Theme.glassDim
+                            }
+                        } else {
+                            Theme.panel
+                        }
+                    }
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 12)
+                    .padding(.leading, 80).padding(.top, 44)
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    /// A desktop: a soft gradient with a document window to the right, part of it behind the Set Up window.
+    private struct Desktop: View {
+        let light: Bool
+
+        var body: some View {
+            ZStack(alignment: .topLeading) {
+                LinearGradient(colors: light ? [Color(hex: 0xE4DDF5), Color(hex: 0xF4F2F8), Color(hex: 0xEDE3E6)]
+                                   : [Color(hex: 0x2A1F4A), Color(hex: 0x15111F), Color(hex: 0x2B1A22)],
+                               startPoint: .topTrailing, endPoint: .bottomLeading)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(light ? Color.white : Color(hex: 0x24222C))
+                    .overlay(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(0..<14, id: \.self) { i in
+                                Capsule().fill(light ? Color(hex: 0xC9CBD3) : Color(hex: 0x4A4658))
+                                    .frame(width: [180, 120, 260, 150, 210, 90, 240, 170, 130, 250, 160, 110, 200, 140][i], height: 8)
+                            }
+                        }
+                        .padding(.top, 90).padding(.leading, 300)
+                    }
+                    .frame(width: 600, height: 460)
+                    .offset(x: 64, y: 44)
+            }
         }
     }
 

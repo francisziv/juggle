@@ -13,6 +13,8 @@ struct SessionRow: View, Equatable {
     var keyboard = false
     /// The keyboard's selection is on this row.
     var selected = false
+    /// The pointer is on this row whatever the mouse says: for a picture drawn off screen, where there is no mouse.
+    var pointerShown = false
     let action: () -> Void
     let onPin: () -> Void
     let onClose: () -> Void
@@ -23,7 +25,7 @@ struct SessionRow: View, Equatable {
     /// row it has left may not hear so until the pointer moves, and would keep its buttons until then.
     /// While the list has the keyboard, a pointer that moves takes the selection with it, so only the
     /// selected row has a plate (one under a pointer that held still while the list scrolled has none).
-    private var hovering: Bool { pointerIn && hover.id == session.id && (!keyboard || selected) }
+    private var hovering: Bool { (pointerShown || (pointerIn && hover.id == session.id)) && (!keyboard || selected) }
     @State private var hoveringClose = false
     @State private var hoveringPin = false
 
@@ -53,7 +55,7 @@ struct SessionRow: View, Equatable {
     /// working session reports many times a minute). The actions only ever act on `session`.
     static func == (a: SessionRow, b: SessionRow) -> Bool {
         a.session == b.session && a.compact == b.compact && a.loose == b.loose && a.armed == b.armed
-            && a.keyboard == b.keyboard && a.selected == b.selected
+            && a.keyboard == b.keyboard && a.selected == b.selected && a.pointerShown == b.pointerShown
     }
 
     var body: some View {

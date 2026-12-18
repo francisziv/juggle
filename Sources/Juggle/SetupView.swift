@@ -8,6 +8,8 @@ struct SetupView: View {
     var perform: (SetupStep) -> Void = { _ in }
     var showSteps: () -> Void = {}
     var done: () -> Void = {}
+    /// Made of Liquid Glass (where there is such a thing); off for a picture drawn off screen, where glass can't be.
+    var glass = Theme.glassAvailable
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let width: CGFloat = 480
@@ -70,8 +72,22 @@ struct SetupView: View {
         .padding(.top, 36)
         .padding(.bottom, 24)
         .frame(width: Self.width)
-        .background(Theme.glassSheen)
+        .modifier(SetupSurface(glass: glass))
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// What the window is made of: Juggle's tinted glass (its night veil and sheen) where there is Liquid Glass; else
+/// the sheen on the window's solid panel colour.
+private struct SetupSurface: ViewModifier {
+    let glass: Bool
+
+    func body(content: Content) -> some View {
+        if glass {
+            content.juggleGlass(in: Rectangle())
+        } else {
+            content.background(Theme.glassSheen)
+        }
     }
 }
 
