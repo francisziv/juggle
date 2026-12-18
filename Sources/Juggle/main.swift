@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store = SessionStore()
         panel = PanelController(store: store)
         menuBar = MenuBarItem(store: store, panel: panel)
+        Updates.start()
+        SetupWindow.start(store: store, panel: panel)
 
         // From anywhere: Control+Option+J opens the list with the keyboard on it (and closes it again);
         // Control+Option+N goes to the next session that needs you. (Not in the tests' throwaway home:
@@ -73,8 +75,9 @@ enum Config {
     /// The home folder Juggle looks in for Claude's folders and keeps its own list under.
     static let home: String = env["JUGGLE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
 
-    /// Running in a throwaway home folder (the end-to-end tests), beside the user's own Juggle.
-    static let isolated = home != NSHomeDirectory()
+    /// Running in a throwaway home folder (`JUGGLE_HOME`: the end-to-end tests and CI), beside the user's own
+    /// Juggle: it registers no shortcuts, opens no window by itself and saves nothing to the user's settings.
+    static let isolated = !(env["JUGGLE_HOME"] ?? "").isEmpty
 
     /// Where Juggle keeps its files.
     static var dataFolder: URL {

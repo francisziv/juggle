@@ -12,6 +12,7 @@ extension SessionStore {
         }
         let event = p.hookEventName ?? headers["x-hook-event"] ?? ""
         let now = Date()
+        if event.hasPrefix("External") { noteExtension(at: now) }
 
         if event == "ExternalList" {
             mergeExternalList(p)

@@ -25,6 +25,8 @@ cd ~/juggle && bash install.sh
 
 This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` and to the `settings.json` of each other Claude Code config folder (`~/.claude-<name>`, and any folder Juggle has seen a `claude` run with through `CLAUDE_CONFIG_DIR`; existing settings are kept, a `.bak` backup is made of each file changed), adds Codex's approval hook to `~/.codex/hooks.json` when Codex is installed (tell the user to approve it once inside Codex: type `/hooks`) and starts the widget. If the build fails, read the compiler error, fix it and run again.
 
+The first time it starts with something left to set up, Juggle opens a **Set Up Juggle** window listing the hooks, the desktop app's switch and the Chrome extension; the hooks are ticked already. If the user asks about it, it is safe to close (it reopens from the menu bar icon › Set Up Juggle…), and its buttons do the same as the steps below.
+
 Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button or to groups by account from the menu bar icon), and that hovering it lists their Claude sessions that are open right now. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
 ## 4. Ask which optional parts they want

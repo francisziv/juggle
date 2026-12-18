@@ -841,6 +841,9 @@ final class PanelController: ObservableObject {
         return NSScreen.screens.first ?? NSScreen.main
     }
 
+    /// The screen the widget is on (where Juggle's own windows open, such as "Set Up Juggle").
+    var widgetScreen: NSScreen? { currentScreen }
+
     // MARK: - Layout
 
     func layout() {

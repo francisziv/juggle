@@ -73,6 +73,8 @@ final class SessionStore: ObservableObject {
     var webCodeHeard: [String: Date] = [:]
     /// The Chrome extension's version, as it last said (written to the system log when it changes).
     var extensionVersion = ""
+    /// When the Chrome extension last said anything, kept across launches (see `noteExtension`).
+    var extensionHeard = SessionStore.savedExtensionHeard
     /// Called when a session stops working: it finished, hit an error, or needs the user.
     var onNotice: ((Session, String) -> Void)?
 

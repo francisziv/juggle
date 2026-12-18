@@ -60,6 +60,8 @@ bash install.sh --watch-desktop # optional: the Claude desktop app
 
 For the Claude desktop app, System Settings opens on Privacy & Security › Accessibility: **turn on the switch next to Juggle**. Nothing from the desktop app shows up until you do. ChatGPT and Codex are listed with no setup; for Juggle to see when Codex waits for your approval, approve its hook once inside Codex: type `/hooks` (Codex asks for this for any hook added from outside it).
 
+The first time Juggle starts with something left to set up, a **Set Up Juggle** window lists the three things it can follow (the Claude Code hooks, the desktop app's switch, the Chrome extension), each with a button that does it or shows how; a row ticks itself once it is done. Open it again any time with **Set Up Juggle…** in the menu bar icon's menu.
+
 ## A look around
 
 ### Two ways to keep it
@@ -148,7 +150,7 @@ After an update, turn the Accessibility switch on again if you use desktop watch
 
 ## Contributing
 
-`bash scripts/check.sh` runs what CI runs: lint, type check, unit and end-to-end tests. If a change alters what Juggle looks like, `bash scripts/readme-shots.sh` redraws this page's pictures.
+`bash scripts/check.sh` runs what CI runs: lint, type check, unit and end-to-end tests. If a change alters what Juggle looks like, `bash scripts/readme-shots.sh` redraws this page's pictures. How a release is built, signed and published: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Sponsors
 

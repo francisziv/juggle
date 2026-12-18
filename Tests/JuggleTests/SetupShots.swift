@@ -1,0 +1,122 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Juggle
+
+/// Draws the "Set Up Juggle" window off screen in each state its design shows, from its own views, to check
+/// them against the design's pictures. Made-up folders only. Run with
+/// `JUGGLE_SHOTS=1 JUGGLE_SHOTS_OUT=<folder> swift test --filter SetupShots`; an ordinary `swift test` skips it.
+///
+/// The window's title bar (its close button) is the system's own and can't be drawn off screen: it is sketched.
+final class SetupShots: XCTestCase {
+    private var out = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("juggle-shots")
+
+    override func setUpWithError() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["JUGGLE_SHOTS"] == "1", "set JUGGLE_SHOTS=1 to draw the checklist")
+        if let folder = env["JUGGLE_SHOTS_OUT"], !folder.isEmpty { out = URL(fileURLWithPath: folder) }
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    }
+
+    private let now = Date()
+
+    private func facts(_ build: (inout SetupFacts) -> Void) -> SetupFacts {
+        var f = SetupFacts(home: "/Users/you", now: now)
+        f.hooks.folders = [("/Users/you/.claude", .missing), ("/Users/you/.claude-work", .missing)]
+        build(&f)
+        return f
+    }
+
+    @MainActor private func save(_ view: some View, _ name: String) throws {
+        let renderer = ImageRenderer(content: view.environment(\.colorScheme, .dark))
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try data.write(to: out.appendingPathComponent(name))
+    }
+
+    @MainActor func testChecklist() throws {
+        let first = SetupWording.rows(facts { _ in })
+        try save(Scene(rows: first), "checklist-first-launch.png")
+
+        let mixed = SetupWording.rows(facts { f in
+            f.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)]
+            f.hooks.codexAwaitingApproval = true
+            f.chrome.waitingSince = now
+        })
+        try save(Scene(rows: mixed), "checklist-mixed-dark-mac.png")
+
+        let allSet = SetupWording.rows(facts { f in
+            f.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)]
+            f.desktop.trusted = true
+            f.desktop.watching = true
+            f.chrome.installed = false
+        })
+        try save(Scene(rows: allSet), "checklist-all-set.png")
+
+        let hooks: [(String, SetupFacts, Bool)] = [
+            ("Not added (first launch)", facts { _ in }, false),
+            ("Install clicked: the spinner inside the button, same width", facts { $0.hooks.installing = true }, false),
+            ("Done: the tick, and the footer's note until the window closes",
+             facts { $0.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .added)] }, true),
+            ("A settings.json that isn't valid JSON: left alone, and said so",
+             facts { $0.hooks.folders = [("/Users/you/.claude", .added), ("/Users/you/.claude-work", .unreadable)] }, false),
+        ]
+        try save(HookStates(states: hooks.map { ($0.0, SetupWording.hooksRow($0.1), $0.2) }), "checklist-hooks-states.png")
+    }
+
+    /// The window on a dark desktop, its title bar sketched.
+    private struct Scene: View {
+        let rows: [SetupRow]
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            SetupView(rows: rows)
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
+                        Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
+                        Circle().fill(Color.white.opacity(0.18)).frame(width: 12, height: 12)
+                    }
+                    .padding(14)
+                }
+                .background(Theme.panel)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 24, x: 0, y: 12)
+                .padding(.horizontal, 80).padding(.top, 44).padding(.bottom, 52)
+                .background(
+                    LinearGradient(colors: [Color(hex: 0x2A1F4A), Color(hex: 0x15111F), Color(hex: 0x2B1A22)],
+                                   startPoint: .topTrailing, endPoint: .bottomLeading)
+                )
+        }
+    }
+
+    /// The hooks row through its states.
+    private struct HookStates: View {
+        let states: [(String, SetupRow, Bool)]
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("The hooks row, step by step").font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                ForEach(states.indices, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(states[i].0).font(.system(size: 11, weight: .medium)).foregroundColor(Theme.secondary)
+                        SetupRowView(row: states[i].1)
+                        if states[i].2 {
+                            HStack {
+                                Text(SetupWording.installedNote).font(.system(size: 11)).ink(.quiet)
+                                Spacer()
+                                SetupButton(title: "Done", prominent: false)
+                            }
+                            .padding(.top, 6)
+                        }
+                    }
+                    .frame(width: 424)
+                }
+            }
+            .padding(28)
+            .background(Theme.panel)
+        }
+    }
+}
