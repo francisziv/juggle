@@ -60,6 +60,8 @@ bash install.sh --watch-desktop # optional: the Claude desktop app
 
 For the Claude desktop app, System Settings opens on Privacy & Security › Accessibility: **turn on the switch next to Juggle**. Nothing from the desktop app shows up until you do. ChatGPT and Codex need no setup.
 
+The first time Juggle starts with something left to set up, a **Set Up Juggle** window lists the three things it can follow (the Claude Code hooks, the desktop app's switch, the Chrome extension), each with a button that does it or shows how; a row ticks itself once it is done. Open it again any time with **Set Up Juggle…** in the menu bar icon's menu.
+
 ## A look around
 
 ### Two ways to keep it

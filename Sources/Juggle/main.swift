@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store = SessionStore()
         panel = PanelController(store: store)
         menuBar = MenuBarItem(store: store, panel: panel)
+        Updates.start()
+        SetupWindow.start(store: store, panel: panel)
 
         // Control+Option+J hides the panel and shows it again, from anywhere.
         hotkey = Hotkey(keyCode: kVK_ANSI_J, modifiers: controlKey | optionKey) { [weak self] in

@@ -146,6 +146,10 @@ struct WidgetMenu: View {
             }
         }
         Divider()
+        Button { SetupWindow.shared?.show() } label: { Label("Set Up Juggle…", systemImage: "checklist") }
+        if let updates = Updates.shared {
+            Button { updates.checkForUpdates() } label: { Label("Check for Updates…", systemImage: "arrow.triangle.2.circlepath") }
+        }
         Button { NSApp.terminate(nil) } label: { Label("Quit Juggle", systemImage: "power") }
     }
 }

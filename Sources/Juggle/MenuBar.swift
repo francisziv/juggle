@@ -57,6 +57,10 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop), symbol: "macwindow")
             .state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
+        add(to: menu, "Set Up Juggle…", #selector(openSetup), symbol: "checklist")
+        if Updates.shared != nil {
+            add(to: menu, "Check for Updates…", #selector(checkForUpdates), symbol: "arrow.triangle.2.circlepath")
+        }
         add(to: menu, "Quit Juggle", #selector(quit), symbol: "power", key: "q")
     }
 
@@ -90,6 +94,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     @objc private func clearFinished() { store.clearDone() }
     @objc private func clearAll() { RemoveAllSessions.confirm(store) }
     @objc private func toggleDesktop() { store.watchDesktop.toggle() }
+    @objc private func openSetup() { SetupWindow.shared?.show() }
+    @objc private func checkForUpdates() { Updates.shared?.checkForUpdates() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Juggle's mark for the menu bar: the trefoil with one ball riding it. A template image, so macOS
