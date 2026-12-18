@@ -86,6 +86,13 @@ struct ToastItem: Identifiable, Equatable {
     let id = UUID()
     let session: Session
     let text: String
+
+    /// The notices that asked something of you whose session no longer waits (answered in the terminal, say, or
+    /// gone): what they ask is out of date, so they go, even under the pointer.
+    static func answered(_ items: [ToastItem], in sessions: [Session]) -> [UUID] {
+        let waiting = Set(sessions.filter { $0.status == .waiting }.map(\.id))
+        return items.filter { $0.session.status == .waiting && !waiting.contains($0.session.id) }.map(\.id)
+    }
 }
 
 /// The pop-ups next to the closed widget, newest first.
@@ -461,6 +468,7 @@ final class PanelController: ObservableObject {
     }
 
     private func storeChanged() {
+        ToastItem.answered(toast.items, in: store.sessions).forEach(dismissToast)
         layout()
         keysFollowList()
         // The search was just cleared with the mouse already away: close as if it had left now.

@@ -410,7 +410,12 @@ final class SessionStore: ObservableObject {
 
     private func dismiss(where shouldRemove: (Session) -> Bool) {
         let now = Date()
-        for s in sessions where shouldRemove(s) { dismissed[s.id] = now }
+        for s in sessions where shouldRemove(s) {
+            dismissed[s.id] = now
+            // (A Codex approval you remove is let go: one whose Codex was killed would otherwise come back as
+            // "Needs you" until the watcher gives the turn up, an hour later. It comes back as Working.)
+            liveBook.codexRequests[s.id] = nil
+        }
         sessions.removeAll(where: shouldRemove)
         // At once, not a second later: a removal should hold even if Juggle is stopped right after.
         saveNow()

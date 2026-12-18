@@ -168,3 +168,21 @@ final class WidgetSpeechTests: XCTestCase {
         XCTAssertEqual(WidgetSpeech.summary(sessions: [session("a", .waiting)], working: 1, unseen: 0), "1 needs you, 1 working")
     }
 }
+
+/// A notice that asked something of you goes once its session stops waiting. Made-up sessions only.
+final class AnsweredNoticeTests: XCTestCase {
+    private func session(_ id: String, _ status: SessionStatus) -> Session {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        return Session(id: id, title: id, cwd: "", appBundle: "", termProgram: "", status: status, since: t, lastUpdate: t)
+    }
+
+    func testOnlyAskNoticesWhoseSessionNoLongerWaitsGo() {
+        let ask = ToastItem(session: session("a", .waiting), text: "Needs you")
+        let still = ToastItem(session: session("b", .waiting), text: "Needs you")
+        let done = ToastItem(session: session("c", .done), text: "Done")
+        let now = [session("a", .thinking), session("b", .waiting), session("c", .done)]
+        XCTAssertEqual(ToastItem.answered([ask, still, done], in: now), [ask.id])
+        // A session that is gone: its ask goes too.
+        XCTAssertEqual(ToastItem.answered([still], in: []), [still.id])
+    }
+}
