@@ -8,7 +8,8 @@ import SQLite3
 /// - ~/.codex/sessions: one file per local Codex session, with "task started" / "task complete" lines
 /// Strictly read-only, and it needs no permission. These are internal files of the app, so an update to
 /// ChatGPT can change them; then ChatGPT rows just stop appearing.
-/// It can tell "thinking" from "done", but not when ChatGPT is waiting for an approval.
+/// It can tell "thinking" from "done", and what a Codex session's newest tool call is doing; not when Codex
+/// waits for an approval (that comes from Codex's PermissionRequest hook, see `CodexApproval`).
 /// Like a copy of the Claude app, the ChatGPT app counts as open on everything of the last 24 hours while it
 /// runs (see `isListed`). They are read again the moment one of those files changes or the app starts or quits.
 final class ChatGPTWatcher {
@@ -22,6 +23,8 @@ final class ChatGPTWatcher {
         let lastActivity: Date
         let url: String
         let source: String
+        /// A Codex session on this Mac: where its turn stands, from its session file.
+        var turn: CodexTurn?
     }
 
     private let queue = DispatchQueue(label: "Juggle.ChatGPTWatcher", qos: .utility)
@@ -139,7 +142,7 @@ final class ChatGPTWatcher {
             guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                   modified > cutoff else { continue }
             let name = file.deletingPathExtension().lastPathComponent // rollout-<date>-<uuid>
-            guard name.count > 36, let last = lastTurn(in: file) else { continue }
+            guard name.count > 36, let last = CodexRollout.turn(in: file) else { continue }
             let id = String(name.suffix(36))
             // A turn with no end and no writing for an hour was interrupted.
             let thinking = last.running && Date().timeIntervalSince(modified) < 3600
@@ -148,31 +151,10 @@ final class ChatGPTWatcher {
             let activity = min(last.date, known[id]?.date ?? last.date)
             guard thinking || activity > cutoff else { continue }
             items.append(Item(id: Self.idPrefix + id, title: known[id]?.title ?? "Codex session", thinking: thinking,
-                              lastActivity: activity, url: "codex://threads/\(id)", source: "Codex"))
+                              lastActivity: activity, url: "codex://threads/\(id)", source: "Codex",
+                              turn: last))
         }
         return items
-    }
-
-    /// The last "task started / complete / aborted" line, looking at the end of the file first.
-    private func lastTurn(in file: URL) -> (running: Bool, date: Date)? {
-        guard let handle = try? FileHandle(forReadingFrom: file), let size = try? handle.seekToEnd() else { return nil }
-        defer { try? handle.close() }
-        for window in [UInt64(256 << 10), UInt64(8 << 20)] {
-            try? handle.seek(toOffset: size > window ? size - window : 0)
-            guard let data = try? handle.readToEnd() else { return nil }
-            for line in data.split(separator: UInt8(ascii: "\n")).reversed() {
-                // Cheap check first: most lines are long messages we don't need to parse.
-                guard line.range(of: Data(#""event_msg""#.utf8)) != nil,
-                      let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      json["type"] as? String == "event_msg",
-                      let type = (json["payload"] as? [String: Any])?["type"] as? String,
-                      ["task_started", "task_complete", "turn_aborted"].contains(type),
-                      let stamp = json["timestamp"] as? String, let when = Self.iso.date(from: stamp) else { continue }
-                return (type == "task_started", when)
-            }
-            if size <= window { break }
-        }
-        return nil
     }
 
     // MARK: - Helpers

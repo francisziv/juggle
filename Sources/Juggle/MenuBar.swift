@@ -20,12 +20,17 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
-        // Next to the icon: how many sessions are waiting for you (nothing when none is).
+        // On the icon: how many sessions are waiting for you (today's icon when none is). See `MenuBadge`.
         watching = store.$sessions
             .map { $0.filter { $0.status == .waiting }.count }
             .removeDuplicates() // (the list changes many times a minute; this number seldom does)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] waiting in self?.item.button?.title = waiting > 0 ? " \(waiting)" : "" }
+            .sink { [weak self] waiting in
+                guard let button = self?.item.button else { return }
+                button.image = MenuBadge.icon(count: waiting)
+                button.title = ""
+                button.setAccessibilityLabel(MenuBadge.accessibilityLabel(waiting))
+            }
     }
 
     /// The menu is put together each time it opens, so it always shows how things stand. At the top, how
@@ -36,9 +41,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         menu.addItem(HostedMenuItem.make(MenuHeader(store: store), height: MenuMetrics.header))
         menu.addItem(.separator())
 
-        let show = add(to: menu, panel.widgetShown ? "Hide Widget" : "Show Widget", #selector(toggleWidget),
-                       symbol: panel.widgetShown ? "eye.slash" : "eye", key: "j")
-        show.keyEquivalentModifierMask = [.control, .option]
+        for entry in MenuEntries.top(waiting: store.waitingCount, widgetShown: panel.widgetShown) { add(to: menu, entry) }
         menu.addItem(.separator())
 
         header(menu, "Show As")
@@ -57,7 +60,25 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         add(to: menu, "Watch Claude Desktop Chats (Beta)", #selector(toggleDesktop), symbol: "macwindow")
             .state = store.watchDesktop ? .on : .off
         menu.addItem(.separator())
-        add(to: menu, "Quit Juggle", #selector(quit), symbol: "power", key: "q")
+        for entry in MenuEntries.end(updates: Updates.shared != nil) { add(to: menu, entry) }
+    }
+
+    /// One of the items both menus share (`MenuEntries`).
+    private func add(to menu: NSMenu, _ entry: MenuEntry) {
+        let selector: Selector
+        switch entry.action {
+        case .openList: selector = #selector(openList)
+        case .nextNeedsYou: selector = #selector(nextNeedsYou)
+        case .toggleWidget: selector = #selector(toggleWidget)
+        case .setUp: selector = #selector(openSetup)
+        case .checkForUpdates: selector = #selector(checkForUpdates)
+        case .quit: selector = #selector(quit)
+        }
+        let item = add(to: menu, entry.title, entry.enabled ? selector : nil, symbol: entry.symbol, key: entry.key)
+        switch entry.modifiers {
+        case .none, .command: break // (⌘ is a key equivalent's own)
+        case .controlOption: item.keyEquivalentModifierMask = [.control, .option]
+        }
     }
 
     /// A section's title (the system's own section header from macOS 14; before, a quiet label).
@@ -82,6 +103,9 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func toggleWidget() { panel.toggleVisibility() }
+    // (Once the menu has closed: the list takes the keyboard after it.)
+    @objc private func openList() { DispatchQueue.main.async { self.panel.toggleKeyboard() } }
+    @objc private func nextNeedsYou() { DispatchQueue.main.async { self.panel.nextNeedsYou() } }
     @objc private func showStrip() { panel.style = .strip }
     @objc private func showButton() { panel.style = .button }
     @objc private func listOnHover() { panel.keepListOpen = false }
@@ -90,6 +114,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     @objc private func clearFinished() { store.clearDone() }
     @objc private func clearAll() { RemoveAllSessions.confirm(store) }
     @objc private func toggleDesktop() { store.watchDesktop.toggle() }
+    @objc private func openSetup() { SetupWindow.shared?.show() }
+    @objc private func checkForUpdates() { Updates.shared?.checkForUpdates() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     /// Juggle's mark for the menu bar: the trefoil with one ball riding it. A template image, so macOS
@@ -101,22 +127,10 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
             // a little up and to the left. (This image is not flipped: y goes up.)
             let k = 2.6
             let centre = NSPoint(x: rect.midX - 0.83, y: rect.midY - 1.22)
-            func point(_ u: Double) -> NSPoint {
-                NSPoint(x: centre.x + k * (sin(u) + 2 * sin(2 * u)),
-                        y: centre.y - k * (cos(u) - 2 * cos(2 * u)))
-            }
-            let loop = NSBezierPath()
-            for i in 0...240 {
-                let p = point(Double(i) / 240 * 2 * .pi)
-                if i == 0 { loop.move(to: p) } else { loop.line(to: p) }
-            }
-            loop.close()
-            loop.lineWidth = 1.5
-            loop.lineJoinStyle = .round
-            NSColor.black.setStroke()
-            loop.stroke()
+            MenuBadge.knot(centre: centre).stroke()
             // The ball, at the tip of the lower right loop, with a little clear space around it.
-            let ball = point(0.867)
+            let u = 0.867
+            let ball = NSPoint(x: centre.x + k * (sin(u) + 2 * sin(2 * u)), y: centre.y - k * (cos(u) - 2 * cos(2 * u)))
             func disc(_ radius: Double) -> NSBezierPath {
                 NSBezierPath(ovalIn: NSRect(x: ball.x - radius, y: ball.y - radius, width: radius * 2, height: radius * 2))
             }

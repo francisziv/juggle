@@ -23,7 +23,9 @@ If `~/juggle` already exists, run `git pull` in it instead.
 cd ~/juggle && bash install.sh
 ```
 
-This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` and to the `settings.json` of each other Claude Code config folder (`~/.claude-<name>`, and any folder Juggle has seen a `claude` run with through `CLAUDE_CONFIG_DIR`; existing settings are kept, a `.bak` backup is made of each file changed) and starts the widget. If the build fails, read the compiler error, fix it and run again.
+This builds the app, puts it in `~/Applications`, copies the hook to `~/.claude/hooks/sessions-hook.sh`, adds it to `~/.claude/settings.json` and to the `settings.json` of each other Claude Code config folder (`~/.claude-<name>`, and any folder Juggle has seen a `claude` run with through `CLAUDE_CONFIG_DIR`; existing settings are kept, a `.bak` backup is made of each file changed), adds Codex's approval hook to `~/.codex/hooks.json` when Codex is installed (tell the user to approve it once inside Codex: type `/hooks`) and starts the widget. If the build fails, read the compiler error, fix it and run again.
+
+The first time it starts with something left to set up, Juggle opens a **Set Up Juggle** window listing the hooks, the desktop app's switch and the Chrome extension; the hooks are ticked already. If the user asks about it, it is safe to close (it reopens from the menu bar icon › Set Up Juggle…), and its buttons do the same as the steps below.
 
 Verify: `pgrep -x Juggle` prints a process id. Tell the user the widget is the narrow strip of icons on the right edge of the screen (hovering it uncovers the full list beside the icons; they can drag the open list by its header up, down or to the left edge, and switch to a round button or to groups by account from the menu bar icon), and that hovering it lists their Claude sessions that are open right now. Sessions that were already open show their live status from their next prompt, when they pick up the hook.
 
@@ -81,7 +83,7 @@ osascript -e 'tell application "System Events" to make login item at end with pr
 
 ## 6. Finish
 
-Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the whole list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** hides it and shows it again, and what is still waiting for a click of theirs, if anything.
+Tell the user in two or three lines: the widget is installed, how to use it (hover the strip to see the whole list, click a session to go to it, drag the list's header to move it), that **Control+Option+J** opens the list with the keyboard (type, ↑ ↓, Return) and **Control+Option+N** goes to the next session that needs you, and what is still waiting for a click of theirs, if anything.
 
 ## Updating and removing
 
@@ -90,8 +92,9 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Questions users ask
 
-- "How do I hide / close it?" Control+Option+J hides the widget and shows it again (also in the right-click menu, and in the menu of Juggle's icon in the menu bar, which is how to bring back a hidden widget). To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
-- "The widget disappeared." Press Control+Option+J, or run `open ~/Applications/Juggle.app`.
+- "How do I hide / close it?" **Hide Widget** in the right-click menu or in the menu of Juggle's icon in the menu bar (where **Show Widget** brings it back). Control+Option+J opens the list even while the widget is hidden, and hides it again after. To quit completely: the menu bar icon › Quit Juggle, or right-click the widget › Quit Juggle. To start it again: `open ~/Applications/Juggle.app`.
+- "The widget disappeared." Choose **Show Widget** in the menu of Juggle's icon in the menu bar, or run `open ~/Applications/Juggle.app`.
+- "Can I change the shortcuts?" They are set in `Sources/Juggle/main.swift` (Control+Option+J opens the list, Control+Option+N goes to the next session that needs you); change the key there and install again.
 - "A session I removed came back." A removed row returns only when that session is active again (a new message, Claude working, a question); restarting Juggle does not bring it back. Rows leave by themselves the moment their session is closed (pinned ones too; the pin comes back with the session).
 - "How do I clear the whole list?" Right-click the widget (or open the menu bar icon's menu) › **Remove All Sessions…**, and confirm. **Clear Finished Sessions** removes only the finished ones they have already looked at.
 - "What is the number on the button?" Sessions that finished or asked for something and that they haven't gone to yet. Clicking the row, or sending that session a new message, clears it.
@@ -99,9 +102,10 @@ Tell the user in two or three lines: the widget is installed, how to use it (hov
 
 ## Troubleshooting
 
-- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that "Watch Claude desktop chats (beta)" is ticked in the widget's right-click menu.
+- Claude desktop app sessions don't appear: first check that the Juggle switch is on in System Settings › Privacy & Security › Accessibility (it resets after every update), and that **Watch Claude Desktop Chats (Beta)** is ticked in the widget's right-click menu.
 
 - A Claude Code session shows no live status: send a new prompt in it first. Then test the app with
   `echo '{"session_id":"t","hook_event_name":"UserPromptSubmit","cwd":"/tmp","prompt":"test"}' | ~/.claude/hooks/sessions-hook.sh` (a "test" row should appear; remove it with its ×).
 - claude.ai chats don't appear: the extension must be loaded in the Chrome profile that has claude.ai open, and at version 0.6 or later, which reloads itself after an update (an older one is reloaded once with the arrow on its card in `chrome://extensions`). Only chats open in a tab appear if claude.ai stopped answering the extension's request for the recent chats.
-- Desktop app session not detected: right-click the widget › **Save Claude app debug snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).
+- A Codex session never shows Needs you: Codex runs Juggle's hook only once the user has approved it inside Codex (type `/hooks` there). It also stays off while `~/.codex/hooks.json` has another `PermissionRequest` hook of the user's own (it may approve calls itself); leave that hook as it is and tell the user why.
+- Desktop app session not detected: right-click the widget › **Save Claude App Debug Snapshot** while Claude is answering, and read `~/Desktop/juggle-debug.txt` (it contains on-screen text; don't share it without asking).

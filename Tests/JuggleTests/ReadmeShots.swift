@@ -24,7 +24,7 @@ final class ReadmeShots: XCTestCase {
 
     private static func session(_ id: String, _ title: String, _ status: SessionStatus, minutes: Double,
                                 cwd: String = "", app: String = "", source: String = "", account: String = "",
-                                unseen: Bool = false, failed: Bool = false) -> Session {
+                                unseen: Bool = false, failed: Bool = false, live: LiveText? = nil) -> Session {
         let when = Date().addingTimeInterval(-minutes * 60)
         var s = Session(id: id, title: title, cwd: cwd, appBundle: app, termProgram: "", status: status,
                         since: when, lastUpdate: when)
@@ -33,6 +33,7 @@ final class ReadmeShots: XCTestCase {
         s.account = account
         s.unseen = unseen
         s.failed = failed
+        s.live = live
         return s
     }
 
@@ -41,15 +42,17 @@ final class ReadmeShots: XCTestCase {
 
     static let sessions: [Session] = [
         session("a", "Migrate billing to Stripe webhooks", .waiting, minutes: 2, cwd: "~/code/billing",
-                app: "com.googlecode.iterm2", account: work),
+                app: "com.googlecode.iterm2", account: work, live: .allow("Bash", "npm test")),
         session("b", "Add rate limiting to the public API", .thinking, minutes: 6, cwd: "~/code/api",
-                app: "com.googlecode.iterm2", account: work),
-        session("c", "Deploy the preview build", .done, minutes: 9, cwd: "~/code/web",
+                app: "com.googlecode.iterm2", account: work, live: .doing("Editing", "RateLimiter.swift", file: true)),
+        // ("storefront", not "web": in a list without groups it would read as the Web origin.)
+        session("c", "Deploy the preview build", .done, minutes: 9, cwd: "~/code/storefront",
                 app: "com.googlecode.iterm2", account: work, unseen: true, failed: true),
         session("d", "Plan a week in Lisbon", .done, minutes: 4, source: "Claude app", account: home, unseen: true),
         session("e", "Summarize the Q3 board deck", .done, minutes: 48, source: "Claude app", account: home),
         session("f", "Explain this stack trace", .thinking, minutes: 1, source: "Chrome", account: home),
-        session("chatgpt-g", "Port the CSV parser to Rust", .thinking, minutes: 12, app: ChatGPTWatcher.bundleID, source: "Codex"),
+        session("chatgpt-g", "Port the CSV parser to Rust", .thinking, minutes: 12, app: ChatGPTWatcher.bundleID, source: "Codex",
+                live: .doing("Running", "cargo test")),
     ]
 
     static var groups: [SessionGroup] {
@@ -139,7 +142,7 @@ final class ReadmeShots: XCTestCase {
             Glass(backdrop: Desktop(size: size), frame: panel, width: Metrics.strip)
             DemoList(closed: true).frame(width: Metrics.strip, alignment: .leading).clipped()
                 .offset(x: panel.minX, y: panel.minY)
-            Notice(title: first.shownTitle, text: "Needs you", waiting: true, backdrop: Desktop(size: size))
+            Notice(session: first, text: "Needs you", backdrop: Desktop(size: size))
                 .alignmentGuide(.leading) { $0[.trailing] - (panel.minX - Metrics.gap) }
                 .alignmentGuide(.top) { $0[VerticalAlignment.center] - rowY }
         }
@@ -349,22 +352,17 @@ private struct Glass<Backdrop: View>: View {
     }
 }
 
-/// A notice beside the strip, as `Callout` draws it.
+/// A notice beside the strip, as `Callout` draws it: the title, then what the session asks.
 private struct Notice<Backdrop: View>: View {
-    let title: String
+    let session: Session
     let text: String
-    let waiting: Bool
     let backdrop: Backdrop
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-            Text(text).font(.system(size: 11, weight: .semibold))
-                .foregroundColor(waiting ? Ink.needsYou.colour : Theme.chipText)
-        }
-        .padding(.horizontal, 12)
+        CalloutLines(session: session, text: text)
+        .padding(.horizontal, Metrics.calloutPadding)
         .frame(height: Metrics.callout)
-        .background(waiting ? Capsule().fill(Callout.needsYou) : nil)
+        .background(session.status == .waiting ? Capsule().fill(Callout.needsYou) : nil)
         .background(Capsule().fill(Theme.glassSheen))
         .background(Capsule().fill(Theme.glassDim))
         .overlay(Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.10)],
@@ -463,19 +461,28 @@ private struct LogoFrame: View {
     }
 }
 
-/// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session in a ring
-/// of its two colours, and the count of sessions that changed unseen on its rim.
+/// The round button, as `WidgetButton` draws it: the mark juggling one ball per working session, a violet ball
+/// resting at the bottom for each session that needs you (with the ring violet), and the count of sessions that
+/// changed unseen on its rim.
 private struct DemoButton: View {
     var time: Double?
     var body: some View {
         let sessions = ReadmeShots.sessions
         let mark: CGFloat = 42
-        ZStack {
+        let motion = WidgetMotion()
+        motion.update(sessions, now: 0, reduceMotion: false)
+        let frame = motion.frame(at: 0, markTime: 0)
+        return ZStack {
             Circle()
                 .strokeBorder(LinearGradient(colors: [Theme.claude, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
                               lineWidth: JuggleMark.lineWidth(for: mark))
-                .opacity(0.42)
-            Mark(working: sessions.filter { $0.status == .thinking }.count, time: time).frame(width: mark, height: mark)
+                .opacity(frame.gradientRing)
+            Circle().strokeBorder(Theme.violet, lineWidth: JuggleMark.lineWidth(for: mark)).opacity(frame.violetRing)
+            // The juggling balls in the colours the widget gives them (violet last), as `WidgetFace` draws them.
+            Mark(working: frame.juggling.count, palette: frame.juggling, time: time).frame(width: mark, height: mark)
+            Canvas { context, _ in
+                for ball in frame.balls { WidgetFace.draw(ball, in: &context) }
+            }
         }
         .frame(width: Metrics.circle, height: Metrics.circle)
         .overlay(alignment: .topTrailing) {
@@ -515,6 +522,8 @@ private struct Contributor<Picture: View>: View {
 /// when the loop begins again), else as the app draws it.
 private struct Mark: View {
     let working: Int
+    /// The balls' palette colours, when not simply the first `working` ones.
+    var palette: [Int]?
     let time: Double?
     static let loop = 4.8
     static let laps = [1.0, 1.0, 2.0, 1.0, 2.0, 1.0, 1.0, 2.0]
@@ -522,7 +531,12 @@ private struct Mark: View {
     var body: some View {
         if let time {
             Canvas { context, size in
-                JuggleMark.draw(in: &context, size: size, working: working, time: time) { Self.laps[$0] * 2 * .pi / Self.loop }
+                let pace: (Int) -> Double = { Self.laps[$0] * 2 * .pi / Self.loop }
+                if let palette {
+                    JuggleMark.draw(in: &context, size: size, balls: palette, time: time, pace: pace)
+                } else {
+                    JuggleMark.draw(in: &context, size: size, working: working, time: time, pace: pace)
+                }
             }
         } else {
             JuggleMark(working: working)
